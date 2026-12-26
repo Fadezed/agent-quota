@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 
 from . import __version__, store
 from .plans import known
@@ -242,7 +243,7 @@ def codex_cards(result):
     """Reset cards: each one brings the limits back once, and most expire. We only count them, never use one."""
     d = result.get("rateLimitResetCredits") or {}
     ends = [when(c.get("expiresAt")) for c in d.get("credits") or [] if c.get("status", "available") == "available"]
-    return {"count": int(d.get("availableCount") or 0), "ends": sorted(e for e in ends if e)}
+    return {"count": int(d.get("availableCount") or 0), "ends": sorted(e for e in ends if e and e > time.time())}
 
 
 def codex_windows(limits):

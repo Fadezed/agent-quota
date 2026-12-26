@@ -144,6 +144,7 @@ class Layout(unittest.TestCase):
         self.assertEqual(pick(g, system="dark", ghostty="theme = light:A,dark:B\nbackground = #eff1f5\n"), "dark")
         self.assertEqual(pick(g), "mid")
         self.assertEqual(pick({}), "mid")
+        self.assertEqual(pick({"COLORFGBG": "15;0"}, system="dark", theme={"default": ["dark"]}), "dark")
         self.assertEqual(pick({"COLORFGBG": "0;15"}), "light")
         self.assertEqual(pick({"COLORFGBG": "0;15"}, system="dark"), "mid")
         self.assertEqual(pick({"TERM_PROGRAM": "Kaku", "COLORFGBG": "0;15"}, system="dark", theme={"Kaku": "system"}), "dark")
@@ -173,9 +174,9 @@ class Sources(unittest.TestCase):
 
     def test_codex_cards(self):
         got = sources.codex_cards({"rateLimitResetCredits": {"availableCount": 2, "credits": [
-            {"id": "b", "status": "available", "expiresAt": 1799900000}, {"id": "a", "status": "available", "expiresAt": 1799000000},
-            {"id": "c", "status": "redeemed", "expiresAt": 1798000000}]}})
-        self.assertEqual(got, {"count": 2, "ends": [1799000000, 1799900000]})
+            {"id": "b", "status": "available", "expiresAt": 4200000000}, {"id": "a", "status": "available", "expiresAt": 4100000000},
+            {"id": "c", "status": "redeemed", "expiresAt": 4150000000}, {"id": "d", "status": "available", "expiresAt": 1700000000}]}})
+        self.assertEqual(got, {"count": 2, "ends": [4100000000, 4200000000]})
         self.assertEqual(sources.codex_cards({"rateLimitResetCredits": {"availableCount": 1, "credits": None}}), {"count": 1, "ends": []})
         self.assertEqual(sources.codex_cards({}), {"count": 0, "ends": []})
         store.save("codex", {"windows": [w("5h", 1)], "cards": got})

@@ -49,6 +49,8 @@ def theme(config):
     want = os.environ.get("AGENT_QUOTA_THEME") or config["theme"]
     if isinstance(want, dict):  # {"ghostty": "dark", "default": "auto"}
         want = want.get(os.environ.get("TERM_PROGRAM", ""), want.get("default", "auto"))
+    if not isinstance(want, str):
+        want = "auto"
     if want in THEMES:
         return want
     if want == "system":
