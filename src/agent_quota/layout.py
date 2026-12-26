@@ -3,12 +3,14 @@
 A line is a list of (text, role) pairs; what colour a role is gets decided later (paint.py), so the same
 layout serves ANSI hosts and Codex's UI tree.
 
-    row 1      the CLI you are in: model, context, folder
-    below      one block per plan, the plan of this CLI first, the rest in a fixed order: windows stacked, then
-               the model the plan was last used with
+    row 1      the session you are in: model, speed, its own limits, context, folder
+    below      every other agent on a row of its own, the same kind of thing under each other: model, speed, short
+               window, long window, the rest
 
-Blocks never move because of usage: people remember where each plan is.
+When there are more agents than rows, or no room for that, each plan becomes a block of stacked windows (grid).
+Agents never move because of usage: people remember where each one is.
 """
+import re
 import time
 import unicodedata
 
@@ -19,6 +21,7 @@ GAP = 3
 SOON = 3 * 86400  # a reset card that expires within this is worth using now
 STALE = 1800     # a reading older than this is shown grey, with the time it was taken
 WARN, LOW = 80, 95
+WIDEST = 125     # the first row does not run far past the others, however wide the screen is
 
 
 def cells(text):
@@ -165,16 +168,6 @@ def with_cards(lines, plan, reading, style, logos, now, height, lead=0):
     return lines + [[("reset".rjust(room + lead) + " ", "sub"), (" " * (style.size + 1 if style.size else 0), ""), (f"×{count}".rjust(4), "text")] + until]
 
 
-def with_model(lines, plan, reading, logos, height, lead=0):
-    """What this plan was last used with: under its rows, or after the first one when there is no room below."""
-    if not reading.get("model") or not lines:
-        return lines
-    text = [(short(reading["model"], 22) + (" " + reading["effort"] if reading.get("effort") else ""), "sub")]
-    if len(lines) >= height:
-        return [lines[0] + [("  ", "")] + text] + lines[1:]
-    return lines + [[(" " * max(lead, width(tag(plan, logos))), "")] + text]
-
-
 def pack(blocks, height, room):
     """Blocks → columns no taller than `height`, or None when they do not fit in `room` cells.
 
@@ -225,13 +218,10 @@ def grid(plans, height, room, logos, now, own=None):
     n = len(plans)
     all_windows = [list(range(len(r.get("windows") or []))) for _, r in plans]
 
-    def attempt(style, keep, extra=False, models=0):
+    def attempt(style, keep, extra=False):
         def block(i, lead=0):
             lines = rows(*plans[i], style, logos, now, keep[i], lead, own)
-            named = i < models and bool(plans[i][1].get("model"))
-            if extra:  # the row below is for the model first, so that the models of all plans line up
-                lines = with_cards(lines, *plans[i], style, logos, now, height - named, lead)
-            return with_model(lines, *plans[i], logos, height, lead) if named else lines
+            return with_cards(lines, *plans[i], style, logos, now, height, lead) if extra else lines
         blocks = [block(i) for i in range(n)]
         found = spread(blocks, height, room)
         return found and settle(found, blocks, block, room, logos, plans)
@@ -244,13 +234,7 @@ def grid(plans, height, room, logos, now, own=None):
     # 1. shorter bars and dates; a plan with more windows than there are rows loses the extra ones right away
     fits = [ws if len(ws) <= height else keep[i] for i, ws in enumerate(all_windows)]
     held = any(cards(r, now)[0] for _, r in plans)
-    for models in range(n, 0, -1):  # then the names of models, from the last plan on
-        if plans[models - 1][1].get("model"):
-            for style in (FULL, NORMAL, DATED):
-                done = attempt(style, fits, held, models)
-                if done:
-                    return done, 0
-    for extra in (True, False) if held else (False,):  # then the reset cards
+    for extra in (True, False) if held else (False,):  # with the reset cards, then without
         for style in (FULL, NORMAL, SMALL):
             done = attempt(style, fits, extra)
             if done:
@@ -356,10 +340,190 @@ def clip(line, room):
     return out
 
 
+def context(ctx, size, lead=3):
+    """How full the conversation is. Blue while calm: this is not a limit."""
+    line = [("ctx".rjust(lead) + " ", "sub")]
+    if size:
+        line += [(BAR[k] * n, r) for k, n, r in bar(ctx, size, "accent" if ctx < WARN else level(ctx)) if n] + [(" ", "")]
+    return line + [(f"{round(ctx)}%".rjust(4 if size else 0), "accent" if ctx < WARN and not size else "text" if ctx < WARN else "bold:" + level(ctx))]
+
+
+def place(s, parts):
+    """Where this session works, longest first: folder, branch, changed lines."""
+    here, project = (s.get("dir") or "").rstrip("/"), (s.get("project") or "").rstrip("/")
+    inside, folder, branch, changes = [], [], [], []
+    if "place" in parts and s.get("dir"):
+        # only the folder and the last part of the branch: whole paths push everything else around
+        folder = [(short(here.rpartition("/")[2] or "/", 24), "text")]
+        if project and here.startswith(project + "/"):  # it has moved to a folder inside the one it was started in
+            inside = [(short(project.rpartition("/")[2], 18) + ("/…/" if "/" in here[len(project) + 1:] else "/"), "sub")]
+        if s.get("branch") and s["branch"] not in ("main", "master"):
+            branch = [(" " + short(s["branch"].rpartition("/")[2], 18), "sub")]
+    if "changes" in parts:
+        changes = [(f" {sign}{s[k]}", role) for k, sign, role in (("added", "+", "ok"), ("removed", "-", "low")) if s.get(k)]
+    out = []
+    for kept in ((inside, folder, branch, changes), (inside, folder, branch), (inside, folder), (folder,), ()):
+        line = [piece for part in kept for piece in part]
+        out.append([(line[0][0].lstrip(), line[0][1])] + line[1:] if line else [])
+    return out
+
+
+def kinds(reading):
+    """→ (the short window, the long one, the others): the first two have a column of their own, each a list of at most one."""
+    brief, long, rest = [], [], []
+    for w in reading.get("windows") or []:
+        kind = brief if w["label"].endswith("h") else long if re.fullmatch(r"\d*[dw]|mo", w["label"]) else rest
+        (kind if not kind else rest).append(w)
+    if not brief:  # an account without a short window: the next one stands there
+        brief, rest = rest[:1], rest[1:]
+    if not long:
+        long, rest = rest[:1], rest[1:]
+    return brief, long, rest
+
+
+def cell(w, taken, style, now, lead=2):
+    """One window: how full it is and when it comes back."""
+    old = now - taken >= STALE
+    role = "dim" if old else level(w["used"])
+    line = [(" " * (lead - cells(w["label"])) + w["label"] + " ", "sub")]
+    if w.get("reset") and w["reset"] <= now:  # it has come back, and nobody has told us yet how much is used
+        return line + ([(BAR["off"] * style.size, "track"), (" ", "")] if style.size else []) + [("   ↻", "dim")]
+    if style.size:
+        line += [(BAR[k] * n, r) for k, n, r in bar(w["used"], style.size, role) if n] + [(" ", "")]
+    line.append((f"{w['used']}%".rjust(4), {"ok": "text", "dim": "dim"}.get(role, "bold:" + role)))
+    at = stamp(w.get("reset"), style, now, w["used"])
+    return line + ([(" " + at, "text" if w["used"] >= LOW and not old else "sub")] if at else [])
+
+
+def record(plan, reading, style, logos, now, session=None, names=True, extra=True, third=True, leads=(2, 2, 3)):
+    """One agent → its cells: who, speed, short window, long window, a third one or the context, the rest. The same kind of thing has the same place."""
+    who = tag(plan, logos)
+    name, effort = reading.get("model"), reading.get("effort")
+    if session and session.get("account"):
+        who = who + [(session["account"] + " ", "bold:accent")]
+    if names and name:
+        who = who + [(short(name, 22), "bold:text" if session else "text")] + ([(" " + effort, "sub")] if effort else [])
+    elif names and logos and not session:  # nothing known about the model: at least say what this is
+        who = who + [(PLANS.get(plan.split("@")[0], (plan[:12],))[0], "sub")]
+    speed = [(f"{reading['speed']}".rjust(4), "text"), (" tok/s", "sub")] if reading.get("speed") else []
+    brief, long, rest = kinds(reading)
+    shown = rest if extra else [w for w in rest if w["used"] >= WARN]
+    at = lambda w: w.get("at", reading["at"])
+    cells_ = [who, speed] + [cell(k[0], at(k[0]), style, now, lead) if k else [] for k, lead in zip((brief, long), leads)]
+    tail, slim = [], Style(style.size if third else 0, "need")
+    ctx = session.get("context") if session else None
+    if ctx is not None and not brief:  # no window at all for that place
+        cells_[2], ctx = context(ctx, style.size, leads[0]), None
+    parts = []
+    for w in shown:  # no time when it is the one just before
+        line = cell(w, at(w), slim, now, 0)
+        if w["used"] >= LOW and long and w.get("reset") == long[0].get("reset") and len(line) > 2 and not line[-1][0].endswith(("%", "↻")):
+            line = line[:-1]
+        parts.append(line)
+    if ctx is not None:
+        parts.append(context(ctx, slim.size, 0))
+    if not slim.size:
+        parts = [[(piece.lstrip() if piece.endswith("%") else piece, role) for piece, role in line] for line in parts]
+    if parts:
+        label = cells(parts[0][0][0]) - 1
+        cells_.append([(" " * (leads[2] - label), "")] + parts[0] if slim.size and leads[2] > label else parts[0])
+    else:
+        cells_.append([])
+    for line in parts[1:]:
+        tail += ([("  ", "")] if tail else []) + line
+    if reading.get("balance") and not reading.get("windows"):
+        b = reading["balance"]
+        sign = {"USD": "$", "CNY": "¥", "EUR": "€"}.get(b["currency"], b["currency"] + " ")
+        cells_[2] = [("   ", ""), (f"{sign}{b['amount']:.2f}", "dim" if now - reading["at"] >= STALE else "bad" if b["amount"] <= 0 else "money")]
+    count, end = cards(reading, now)
+    if count and extra:
+        line = [("reset ", "sub"), (f"×{count}", "text")] + ([(" " + stamp(end, style, now, 100), "warn" if end - now < SOON else "sub")] if end else [])
+        if cells_[4]:
+            tail += ([("  ", "")] if tail else []) + line
+        else:  # no third window: they take its place
+            cells_[4] = ([(" " * (leads[2] - 5), "")] if slim.size and leads[2] > 5 else []) + line
+    late = sorted({at(w) for w in brief + long + shown if now - at(w) >= STALE} | ({reading["at"]} if reading.get("balance") and now - reading["at"] >= STALE else set()))
+    if late:
+        tail += ([(" ", "")] if tail else []) + [("@" + time.strftime("%H:%M", time.localtime(late[0])), "warn")]
+    return cells_ + [tail]
+
+
+def join(records, tails=None):
+    """Rows of cells → lines with every kind of cell under each other; kinds nobody has take no room."""
+    wide = [max(width(r[i]) for r in records) for i in range(6)]
+    out = []
+    for n, r in enumerate(records):
+        line = []
+        for i, c in enumerate(r):
+            if wide[i]:
+                line = line + ([("  ", "")] if line else []) + (pad(c, wide[i]) if i < 5 else c)
+        if tails and tails[n]:
+            line = pad(line, sum(wide[:5]) + 2 * (sum(map(bool, wide[:5])) - 1) + (2 + width(r[5]) if r[5] else 0)) + [("  ", "")] + tails[n]
+        while line and not line[-1][0].strip():
+            line = line[:-1]
+        out.append(line)
+    return out
+
+
+def table(s, plans, height, room, logos, now, parts):
+    """What only this session has on the first row (context, folder, branch, changes), then one row per agent, this one first.
+    With too few rows for that, the session shares the row of its agent. None when neither fits."""
+    mine = plans[0] if plans and plans[0][0].split("@")[0] == s["plan"] else None
+    others = plans[1:] if mine else plans
+    if height < 2 and others:
+        return None
+    if "context" not in parts:
+        s = {**s, "context": None}
+    here = {**(mine[1] if mine else {"at": now}), "model": s.get("model") if "model" in parts else "", "effort": s.get("effort") if "model" in parts else "",
+            "speed": s.get("speed") if "speed" in parts else None}
+    apart = (s.get("context") is not None or place(s, parts)[0]) and height >= 2 + len(others) and (mine or here["model"] or here["speed"])
+    mine_free = not apart and s.get("context") is not None and not kinds(here)[0]  # the context goes where the short window would be
+    count = max(1, -(-len(others) // max(1, height - 1)))  # tables next to each other when there are more agents than rows
+    deep = max(1, -(-len(others) // count))
+    room_for = [max([3 if not i and mine_free else 2] + [cells(w["label"]) for r in [here] + [r for _, r in others] for w in kinds(r)[i]]) for i in (0, 1)]
+    room_for.append(max([3] + [cells(w["label"]) for r in [here] + [r for _, r in others] for w in kinds(r)[2][:1]]))
+
+    def attempt(own, style, names=True, speeds=True, extra=True, third=True, bare=()):
+        """`own`: how much is given up of what only this session has."""
+        first = record(s["plan"], {**here, **dict.fromkeys(bare)}, style, logos, now, {**s, "context": None} if apart else s, True, extra, third, room_for)
+        rest = [record(p, r if speeds else {**r, "speed": None}, style, logos, now, None, names, extra, third, room_for) for p, r in others]
+        if apart:
+            most_ = min(room, WIDEST)
+            head = context(s["context"], style.size) if s.get("context") is not None else []
+            where = place(s, parts)[own]
+            head = ([("   ", "")] if logos else []) + head + ([("   ", "")] if head and where else []) + where
+            body = join([first] + rest)
+            return (head, [body], 0) if width(head) <= most_ and max(map(width, body)) <= most_ else None
+        groups = [rest[i:i + deep] for i in range(0, len(rest), deep)] or [[]]
+        lines = join([first] + groups[0], [place(s, parts)[own]] + [[]] * len(groups[0]))
+        columns = [lines[1:]] + [join(g) for g in groups[1:]] if others else []
+        wide = sum(max(map(width, c)) for c in columns) + GAP * (len(columns) - 1)
+        return (lines[0], columns, 0) if width(lines[0]) <= min(room, WIDEST) and wide <= room else None
+    for most, options in (
+            (2, dict(style=NORMAL)), (3, dict(style=DATED)), (3, dict(style=DATED, third=False)),
+            (3, dict(style=SMALL)), (3, dict(style=SMALL, third=False)),
+            *((most, dict(third=False, extra=False, **more)) for most, more in (
+                (3, dict(style=SMALL)), (3, dict(style=SMALL, speeds=False)), (4, dict(style=SMALL, names=False, speeds=False)),
+                (4, dict(style=TINY)), (4, dict(style=TINY, names=False, speeds=False)),
+                (4, dict(style=TINY, names=False, speeds=False, bare=("speed", "effort"))),
+                (4, dict(style=TINY, names=False, speeds=False, bare=("speed", "effort", "model")))))):
+        for own in range(5 if apart else most + 1):
+            done = attempt(own, **options)
+            if done:  # the first row may be the wide one: take back what costs nothing
+                for more in ("names", "speeds", "extra", "third"):
+                    again = attempt(own, **{**options, more: True})
+                    if again:
+                        done, options = again, {**options, more: True}
+                return done
+    return None
+
+
 def footer(s, plans, room, height=4, logos=False, now=None, parts=("model", "context", "speed", "place", "changes")):
     """→ (first line, columns, how many plans did not fit)."""
     now = now or time.time()
+    plans = [(p, r) for p, r in plans if r.get("windows") or r.get("balance")]
     plans = sorted(plans, key=lambda p: p[0].split("@")[0] != s["plan"])  # stable: only this CLI's plan moves
+    room = min(room, WIDEST) if height == 1 else room
     if height == 1:  # a one-line footer: this CLI's own limits follow the session
         line = session(s, [], room, logos, parts)
         mine = plans[:1] if plans and plans[0][0].split("@")[0] == s["plan"] else []
@@ -370,9 +534,12 @@ def footer(s, plans, room, height=4, logos=False, now=None, parts=("model", "con
             if width(line) + 3 + width(part) <= room:
                 line = line + [("   ", "")] + part
         return line, [], 0
+    done = table(s, plans, height, room, logos, now, parts)
+    if done:
+        return done
     own = plans[0][0] if plans and plans[0][0].split("@")[0] == s["plan"] and "model" in parts else None
     columns, hidden = grid(plans, height - 1, room, logos, now, own)
-    return session(s, columns, room, logos, parts), columns, hidden
+    return session(s, columns, min(room, WIDEST), logos, parts), columns, hidden
 
 
 def lines(first, columns, hidden=0):

@@ -4,12 +4,12 @@
   <p><a href="https://www.fadezed.com/zh/agent-quota/">主页</a> · <a href="#安装">安装</a> · <a href="#能读哪些">支持哪些</a> · <a href="README.md">English</a></p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-    <img src="assets/hero-light.png" width="760" alt="Claude Code 里的样子：上面是模型、上下文、目录，下面是 Claude、Codex、Antigravity 各用了多少、什么时候恢复">
+    <img src="assets/hero-light.png" width="760" alt="Claude Code 里的样子：第一行是当前会话的上下文和目录，下面 Claude、Codex、Antigravity 各一行，有模型、输出速度、用了多少、什么时候恢复">
   </picture>
   <br><br>
 </div>
 
-第一行是你正在用的工具：模型、上下文、目录。下面是你买的每一家：用了多少、什么时候恢复。打开 Codex，第一行就是 Codex；打开 Claude Code，第一行就是 Claude。数字是共用的，在哪个工具里都能看全；其他几家下面还写着你上次用的模型和档位。
+第一行是你正在用的这个会话：上下文用了多少、目录、分支、改了多少行。下面每家各占一行，正在用的排最前，同样的东西对齐在同一列：模型和档位、干活时的输出速度、用了多少、什么时候恢复。
 
 电脑上有什么就显示什么：登录过的命令行工具、环境变量里的密钥，都会自己找到；没有的不显示。
 
@@ -36,7 +36,7 @@ Claude Code 装完没变化？如果你启动时带了 `--settings 某个.json`�
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/more-dark.png">
-    <img src="assets/more-light.png" width="900" alt="同样的数字，在 Codex 里，以及 Antigravity 里同时显示 14 家">
+    <img src="assets/more-light.png" width="900" alt="同样的数字，在 Codex 里，以及 Antigravity 里同时显示 7 家">
   </picture>
 </div>
 
@@ -71,7 +71,13 @@ Cursor 和 Qoder 没有能查用量的密钥，只能用登录 cookie，命令�
 
 80% 以下绿色，80% 起黄色，95% 起红色。超过半小时没更新的数字变灰，并标出是几点的（`@ 11:25`）。`↻` 表示额度已经恢复，新数字还没取到。Codex 下面的 `reset ×2 01-07` 表示有两张重置卡，最早的一张那天到期，最后三天变黄；只数张数，不会替你用掉，没有卡就不显示。
 
-每家下面的灰字（`GPT-6.2-Sol high`）是你上次用它时的模型和档位，不是默认设置；同时开着几个会话，以最近有动静的那个为准。下面没有空行时，接在第一行后面。窗口窄了会省掉它，额度照常显示。不想看就把设置里的 `models` 改成 `false`。
+其他几家那一行里的模型和档位，是你上次用它时的，不是默认设置；同时开着几个会话，以最近有动静的那个为准。不想看就把设置里的 `models` 改成 `false`。
+
+**输出速度**：`37 tok/s` 是最近一次答完的速度。其他几家只在干活时显示，从 Claude Code 里调用 Codex、Antigravity 时能同时看到，停下约三分钟后消失。它是从这些工具本来就存在你电脑上的会话记录里算出来的，只读时间、token 数、模型名和档位，不问模型、不联网，**不消耗 token**。工具要等一次答完才写下 token 数，所以数字一次一跳，不是每秒变。Claude Code、Codex 可用；Antigravity 稍粗一些，记录只精确到秒；Copilot CLI、Qwen Code、Kimi Code 照公开源码写，只用样例数据测过；Cursor、Qoder 的记录里没有这些，显示不了。
+
+**自动适应**：列跟着你的账号走。Claude 账号没有 5 小时额度，就由单个模型的周额度（`Fable`）补到那一格；有的话都显示。工具给的行数不够时（Codex 只有三行），上下文和目录并到当前这家那一行的末尾。屏幕再宽也不拉长；窄了先省目录和分支、恢复时间、条的长度，再省速度和模型名，5 小时和一周的百分比留到最后。
+
+免费版 Copilot 一点没用过就不显示，因为每个 GitHub 账号都有；用到 1% 才出现，付费版一直显示。
 
 设置都在 `~/.config/agent-quota/config.json`，各项说明见[英文版](README.md#settings)。
 

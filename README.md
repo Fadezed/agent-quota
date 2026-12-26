@@ -4,12 +4,12 @@
   <p><a href="https://www.fadezed.com/agent-quota/">Homepage</a> · <a href="#install">Install</a> · <a href="#what-it-reads">Supported plans</a> · <a href="README.zh-CN.md">中文</a></p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
-    <img src="assets/hero-light.png" width="760" alt="The footer in Claude Code: model, context and folder on top, then how much of Claude, Codex and Antigravity is used and when it comes back">
+    <img src="assets/hero-light.png" width="760" alt="The footer in Claude Code: the context and folder of this session, then one row each for Claude, Codex and Antigravity, with model, output speed, how much is used and when it comes back">
   </picture>
   <br><br>
 </div>
 
-The first row is the CLI you are in: model, context, folder. Below it, every plan you pay for, with how much is used and when it comes back. Open Codex and the first row is Codex; open Claude Code and it is Claude. The numbers are shared, so you see them all everywhere, and next to the other plans the model and effort you last used there. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.
+The first row is the session you are in: how full its context is, folder, branch, changed lines. Under it every agent has a row of its own, the one you are using first, with the same things in the same columns: model and effort, output speed while it works, how much is used and when it comes back. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.
 
 No dependencies, no background service, no account of ours. Python 3.9 or later, macOS or Linux.
 
@@ -43,7 +43,7 @@ Codex may draw every window from one background process. With several windows op
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/more-dark.png">
-    <img src="assets/more-light.png" width="900" alt="The same footer in Codex, and in Antigravity with fourteen plans at once">
+    <img src="assets/more-light.png" width="900" alt="The same footer in Codex, and in Antigravity with seven plans at once">
   </picture>
 </div>
 
@@ -83,15 +83,33 @@ Cursor and Qoder have no key for this, so `bin/agent-quota add cursor` takes the
 - A key or cookie you add is kept in `~/.config/agent-quota/keys.json`, readable only by you, and sent only to its own vendor. A vendor with a Chinese and an international site may be asked at both. Redirects are refused.
 - The cache (`~/.cache/agent-quota`) holds percentages, reset times, balances, model names, and the labels and folders of your Claude accounts. No email, no key.
 - Until a CLI has drawn the footer once, the model name comes from its settings file. The model and effort are the only things kept from it.
+- For the output speed it reads times, token counts and model names from the session logs on your disk. Nothing you wrote or were answered is kept or sent.
 - Asking does not use up your quota: none of these calls runs a model.
 
 ## Reading it
 
 Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@ 11:25`). `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%. `reset ×2 01-07` under Codex: you have two reset cards, and the first expires on that day (amber in its last three days). They are only counted, never used. No cards, no row.
 
-The grey line under a plan (`GPT-6.2-Sol high`) is what you last used it with, not its default. With several sessions open it is the one that moved last. When there is no row left it follows the first one.
+Model and effort in another agent's row are what you last used it with, not its default. With several sessions open it is the one that moved last.
 
-When the window is narrow it drops, in this order: long dates, bar length, the models of the other plans, reset cards, calm reset times, a plan's third window, a plan's second window, bars, and last whole plans, as `+2`. Plans running out are the last to go.
+### Output speed
+
+`37 tok/s` is how fast the latest finished reply came out. For the other agents it shows only while they work, so you can start Codex or Antigravity from Claude Code and watch both; about three minutes after they stop it goes away.
+
+It is worked out from the session logs these CLIs already keep on your disk. Only times, token counts, model names and efforts are read; nothing is asked of a model or of the network, so **it costs no tokens**. The CLIs write a reply's token count when the reply is done, so the number moves from reply to reply, not every second.
+
+| CLI | Speed |
+|---|---|
+| Claude Code, Codex | yes |
+| Antigravity CLI | yes, a little rougher: its log has whole seconds only |
+| Copilot CLI, Qwen Code, Kimi Code | yes, written from their public source and tested with sample data only |
+| Cursor CLI, Qoder CLI | no: their logs do not say |
+
+### When there is little room
+
+The columns follow what your accounts have. A Claude account without a 5-hour window has its per-model week (`Fable`) in that place; one that has it shows them all. When a CLI allows too few rows (Codex has three), the context and folder move to the end of the row of the agent you are using. On a wide screen the rows stay short instead of stretching. In a narrow window these go first: branch and folder, long bars, reset times, the bars of the context and of a plan's third window, that window itself (it stays from 80%) and reset cards, speeds, model names, the other bars. With still more agents than rows, tables stand next to each other; in a very narrow window whole plans are left out last, as `+2`.
+
+A free Copilot plan nobody has used is not shown: every GitHub login has one. It appears from 1% on; a paid one always does.
 
 ## Settings
 
@@ -101,7 +119,7 @@ When the window is narrow it drops, in this order: long dates, bar length, the m
 {
   "order": ["claude", "codex"],
   "hide": ["copilot"],
-  "rows": 4,
+  "rows": 5,
   "theme": "auto",
   "logos": "auto",
   "bar": "auto",
@@ -114,6 +132,7 @@ When the window is narrow it drops, in this order: long dates, bar length, the m
 
 - `theme`: `auto`, `dark`, `light`, `mid` for colours that hold on both, or `system` to follow macOS. One per terminal also works: `{"ghostty": "dark", "default": "auto"}` (the names are what `$TERM_PROGRAM` says).
 - `bar`: `band` is thicker and needs a terminal that draws block symbols itself (Ghostty, WezTerm, Kaku, kitty, iTerm2); `line` works everywhere; `block` fills the whole row.
+- `session`: what the first row may show. Without `speed`, no agent shows a speed.
 - `models`: `false` leaves out the models of the other plans.
 - `commands`: any script that prints `{"windows": [{"label": "5h", "used": 34, "reset": 1798265498}]}` or `{"balance": {"amount": 12.4, "currency": "USD"}}`.
 

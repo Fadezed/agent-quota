@@ -33,17 +33,17 @@ def hosts(config):
     run = f"{quote(me())} render --host "
     folders = list(config["claude_accounts"].values()) or [os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"]
     out = [("claude", "Claude Code", os.path.join(os.path.expanduser(f), "settings.json"), ("statusLine",),
-            {"type": "command", "command": run + "claude", "padding": 0, "refreshInterval": 60}) for f in folders]
+            {"type": "command", "command": run + "claude", "padding": 0, "refreshInterval": 10}) for f in folders]  # often enough to follow agents working in the background
     out += [
         ("codex", "Codex", os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "config.toml"), None, None),
         ("agy", "Antigravity CLI", home(".gemini", "antigravity-cli", "settings.json"), ("statusLine",),
          {"type": "command", "command": run + "agy", "padding": 0, "enabled": True}),
         ("cursor", "Cursor CLI", home(".cursor", "cli-config.json"), ("statusLine",), {"type": "command", "command": run + "cursor", "padding": 0}),
         ("copilot", "Copilot CLI", home(".copilot", "settings.json"), ("statusLine",),
-         {"type": "command", "command": run + "copilot", "padding": 0, "refreshInterval": 60}),
+         {"type": "command", "command": run + "copilot", "padding": 0, "refreshInterval": 10}),
         ("qoder", "Qoder CLI", home(".qoder", "settings.json"), ("statusLine",), {"type": "command", "command": run + "qoder", "padding": 0}),
         ("qwen", "Qwen Code", home(".qwen", "settings.json"), ("ui", "statusLine"),
-         {"type": "command", "command": run + "qwen", "refreshInterval": 60, "respectUserColors": True, "hideContextIndicator": True}),
+         {"type": "command", "command": run + "qwen", "refreshInterval": 10, "respectUserColors": True, "hideContextIndicator": True}),
         ("kimi", "Kimi Code", home(".kimi-code", "tui.toml"), None, None),
     ]
     program = {"claude": "claude", "codex": "codex", "agy": "agy", "cursor": "cursor-agent", "copilot": "copilot", "qoder": "qodercli", "qwen": "qwen", "kimi": "kimi"}

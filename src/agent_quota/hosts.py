@@ -4,12 +4,13 @@
 
 plus the limits it already knows, which are fresher than anything we could ask for.
 """
+import contextlib
 import hashlib
 import json
 import os
 import re
 
-from . import sources, store
+from . import sources, speeds, store
 
 NAMES = ("claude", "codex", "agy", "cursor", "copilot", "qoder", "qwen", "kimi")
 ROWS = {"kimi": 1, "qwen": 2, "codex": 3}  # how many lines the CLI shows at most
@@ -35,36 +36,6 @@ def branch(folder):
         except (OSError, IndexError):
             folder = os.path.dirname(folder)
     return ""
-
-
-def speed(path):
-    """Output tokens per second of the last real reply in a Claude Code transcript."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 400_000))
-            lines = f.read().decode("utf-8", "ignore").splitlines()
-    except (OSError, TypeError):
-        return None
-    before = start = message = rate = None
-    for line in lines:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or not e.get("timestamp"):
-            continue
-        at = sources.when(e["timestamp"])
-        if at is None:
-            continue
-        if e["type"] == "assistant":
-            if dig(e, "message", "id") != message:
-                message, start = dig(e, "message", "id"), before
-            tokens = dig(e, "message", "usage", "output_tokens") or 0
-            if start is not None and at > start and tokens >= 100:  # short replies are mostly waiting
-                rate = round(tokens / (at - start))
-        before = at
-    return rate
 
 
 def account(config):
@@ -130,8 +101,9 @@ def read(host, d, config):
         d = {**d, "model": t.get("model"), "cwd": dig(t, "workspace", "cwd"), "context_window": dig(t, "usage", "context")}
     s = plain(host, d)
     plan = host
+    log = d.get("transcript_path") if host != "codex" else speeds.thread(dig(d, "thread", "id"))
+    s["speed"] = speeds.of(host, log).get("speed") if log and "speed" in config["session"] else None
     if host == "claude":
-        s["speed"] = speed(d.get("transcript_path"))
         label, folder = account(config)
         s["account"] = label if label in config["claude_accounts"] else ""
         plan = store.claude_plan(label)
@@ -168,9 +140,14 @@ def remember(plan, s, session, progress):
         pass
     with store.alone():
         store.write(seen, now)
+        note(plan, s["model"], s["effort"], locked=True)
+
+
+def note(plan, model, effort, locked=False):
+    with contextlib.nullcontext() if locked else store.alone():
         known = store.models()
-        if known.get(plan) != (s["model"], s["effort"]):
-            store.write(os.path.join(store.CACHE, "models.json"), {**known, plan: [s["model"], s["effort"]]})
+        if known.get(plan) != (model, effort):
+            store.write(os.path.join(store.CACHE, "models.json"), {**known, plan: [model, effort]})
 
 
 def configured(plan, folder):
@@ -198,6 +175,8 @@ def spoken(model):
     claude = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?", model)
     if claude:
         return claude[1].capitalize() + " " + ".".join(filter(None, claude.groups()[1:]))
+    if re.fullmatch(r"gemini-[a-z0-9.-]+", model):  # its vendor writes spaces
+        return " ".join(part.capitalize() for part in model.split("-"))
     if model == model.lower() and " " not in model:
         model = "-".join("GPT" if part == "gpt" else part[:1].upper() + part[1:] for part in model.split("-"))
     return "" if model == "Default" else model
@@ -244,12 +223,22 @@ def plans(config, host):
     all_ = {k: v for k, v in all_.items() if k.split("@")[0] != "claude" or k == store.claude_plan(mine)}
     order = config["order"] or ["claude", "codex", "agy", "cursor", "copilot"]
     rank = lambda p: order.index(p.split("@")[0]) if p.split("@")[0] in order else len(order)
-    keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance"))]
-    if config["models"]:
-        known = store.models()
-        for i, (p, r) in enumerate(keep):
-            name = p.split("@")[0]
-            if name != host:  # its own model is on the first row
-                model, effort = known.get(p) or configured(name, folder)
-                keep[i] = p, {**r, "model": spoken(model), "effort": effort}
+    keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance"))
+            # every GitHub login has the free plan, used or not; a paid one counts by the month
+            and not (p == "copilot" and host != p and not any(w["used"] or w["label"] == "mo" for w in r.get("windows") or []))]
+    known = store.models() if config["models"] else {}
+    for i, (p, r) in enumerate(keep):
+        name = p.split("@")[0]
+        if name == host:  # its own model and speed are the session's
+            continue
+        now = speeds.running(name, folder) if config["models"] or "speed" in config["session"] else {}
+        if config["models"]:
+            model, effort = known.get(p) or configured(name, folder)
+            if now.get("model"):  # it is working right now, maybe without a footer
+                same = spoken(now["model"]) == spoken(model)
+                model, effort = now["model"], now["effort"] or (effort if same else "")
+                if known.get(p) != (model, effort) and not (same and known.get(p, ("", ""))[1] == effort):
+                    note(p, model, effort)
+            r = {**r, "model": spoken(model), "effort": effort}
+        keep[i] = p, {**r, "speed": now.get("speed") if "speed" in config["session"] else None}
     return sorted(keep, key=lambda x: (rank(x[0]), x[0]))

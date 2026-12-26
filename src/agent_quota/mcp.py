@@ -12,7 +12,7 @@ NODES = 240  # Codex refuses trees above 256
 def footer(state):
     from . import cli, layout, paint
     known = cli.screen("codex")
-    first, columns, hidden, theme = cli.draw("codex", state, max(20, known - 4) if known else 100)
+    first, columns, hidden, theme = cli.draw("codex", state, max(20, known - 4) if known else 100, cli.terminals("codex"))
 
     def pad(column, i):
         wide = max(layout.width(l) for l in column) + (layout.GAP if i < len(columns) - 1 else 0)

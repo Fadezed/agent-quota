@@ -44,21 +44,31 @@ def system():
         return None
 
 
-def theme(config):
-    """A wrong guess makes the text unreadable, so anything short of certain is "mid"."""
+def theme(config, programs=None):
+    """A wrong guess makes the text unreadable, so anything short of certain is "mid".
+
+    `programs`: the terminals this will be seen in, when they may not be the one we were started from."""
+    if programs is not None:
+        found = {one(config, p, False) for p in programs} or {one(config, "", False)}
+        return found.pop() if len(found) == 1 else "mid"
+    return one(config, os.environ.get("TERM_PROGRAM", ""), True)
+
+
+def one(config, program, ours):
+    """The theme for one terminal; `ours`: its environment is the one we have."""
     want = os.environ.get("AGENT_QUOTA_THEME") or config["theme"]
     if isinstance(want, dict):  # {"ghostty": "dark", "default": "auto"}
-        want = want.get(os.environ.get("TERM_PROGRAM", ""), want.get("default", "auto"))
+        want = want.get(program, want.get("default", "auto"))
     if not isinstance(want, str):
         want = "auto"
     if want in THEMES:
         return want
     if want == "system":
         return system() or "mid"
-    if os.environ.get("TERM_PROGRAM") == "ghostty":
+    if program == "ghostty":
         return ghostty() or "mid"
     tail = os.environ.get("COLORFGBG", "").split(";")[-1]
-    if not tail.isdigit():
+    if not ours or not tail.isdigit():
         return "mid"  # the system may be light while the terminal is dark
     said = "light" if int(tail) in (7, 15) else "dark"
     return said if system() in (said, None) else "mid"  # set when the window opened; the system may have changed since
@@ -114,7 +124,7 @@ def tree(first, columns, hidden, name, pad):
     if columns:
         body.append({"type": "row", "props": {"gap": 0, "rowGap": 0, "wrap": "wrap"}, "children": [
             {"type": "col", "props": {"gap": 0}, "children": [text(l) for l in pad(c, i)]} for i, c in enumerate(columns)]})
-    if hidden:
+    if hidden and columns:
         body[-1]["children"].append(text([(f"+{hidden}", "dim")]))
     return {"type": "col", "props": {"gap": 0}, "children": body}
 

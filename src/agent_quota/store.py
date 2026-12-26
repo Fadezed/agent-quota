@@ -35,7 +35,7 @@ DEFAULTS = {
     "logos": "auto",        # auto: only in terminals known to pick up the installed font; or true / false
     "bar": "auto",          # auto / band / line / block
     "theme": "auto",        # auto / dark / light / mid / system; or one per terminal: {"ghostty": "dark", "default": "auto"}
-    "rows": 4,              # the most lines to use
+    "rows": 5,              # the most lines to use
     "session": ["model", "context", "speed", "place", "changes"],
     "models": True,         # the model and effort each plan was last used with, under its limits
     "claude_accounts": {},  # {"work": "~/.claude-work"}; the name is shown before the model

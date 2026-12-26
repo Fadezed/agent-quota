@@ -15,9 +15,10 @@ TMP = tempfile.mkdtemp()
 os.environ["AGENT_QUOTA_CACHE"] = os.path.join(TMP, "cache")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(TMP, "config")
 sys.path.insert(0, os.path.join(ROOT, "src"))
-from agent_quota import cli, hosts, layout, mcp, paint, setup, sources, store  # noqa: E402
+from agent_quota import cli, hosts, layout, mcp, paint, setup, sources, speeds, store  # noqa: E402
 
 NOW = time.time()
+speeds.logs = lambda plan_, folder: []  # never the real ones of whoever runs this
 
 
 def flat(line):
@@ -72,59 +73,81 @@ class Layout(unittest.TestCase):
                 self.assertEqual(parts[0][1] == size, used == 100)
 
     def test_reset_cards(self):
-        def drawn(count, *hours, room=112, height=4, host="claude"):
+        def drawn(count, *hours, room=170, height=4, host="claude"):
             codex = plan(w("5h", 60, 3), w("7d", 9, 150), cards={"count": count, "ends": [NOW + h * 3600 for h in hours]})
             return layout.lines(*layout.footer({**SESSION, "plan": host}, [MANY[0], ("codex", codex), MANY[2]], room, height, True, NOW))
         day = time.strftime("%m-%d", time.localtime(NOW + 400 * 3600))
-        rows = [flat(l) for l in drawn(2, 400, 900)]
-        self.assertIn("reset", rows[3])
-        self.assertEqual(rows[3].index("×2"), rows[2].index("9%"))  # same columns as the windows above
-        self.assertEqual(rows[3].index(day), rows[2].index(time.strftime("%m-%d", time.localtime(NOW + 150 * 3600))))
+        self.assertIn("reset ×2 " + day, flat(drawn(2, 400, 900)[2]))
         for hours, role in ((30, "warn"), (400, "sub")):  # the date of the card is the last one in its row
-            self.assertEqual([r for t, r in drawn(1, hours)[3] if "-" in t][-1], role)
+            self.assertEqual([r for t, r in drawn(1, hours)[2] if "-" in t][-1], role)
         self.assertNotIn("reset", " ".join(map(flat, drawn(0))))
         self.assertNotIn("reset", " ".join(map(flat, drawn(1, -5))))  # expired since we last asked
         self.assertIn("×1", " ".join(map(flat, drawn(2, -5, 400))))
         self.assertIn("×3", " ".join(map(flat, drawn(3))))  # a count without dates
-        rows = [flat(l) for l in drawn(2, 400, height=3, host="codex", room=140)]
-        self.assertEqual(len(rows), 3)
-        self.assertIn("reset ×2 " + day, rows[2])
+        self.assertIn("reset ×2 " + day, flat(drawn(2, 400, height=3, host="codex")[0]))
+        many = [MANY[0], ("codex", plan(w("5h", 60, 3), w("7d", 9, 150), cards={"count": 2, "ends": [NOW + 400 * 3600] * 2}))] + MANY[2:9]
+        self.assertIn("×2", " ".join(flat(l) for l in layout.lines(*layout.footer(SESSION, many, 190, 5, True, NOW))))  # stacked blocks have them too
         for room in range(20, 200):
             for height in (1, 2, 3, 4):
                 for line in drawn(2, 400, room=room, height=height):
                     self.assertLessEqual(layout.width(line), room)
 
-    def test_models_of_the_other_plans(self):
-        def drawn(room, height=4):
-            plans = [(p, {**r, "model": ""}) if p == "claude" else (p, r) for p, r in MANY[:3]]
-            first, columns, _ = layout.footer(SESSION, plans, room, height, False, NOW)
-            return [[flat(l) for l in c] for c in columns]
-        roomy = drawn(160)
-        self.assertEqual([c[2].strip() for c in roomy[1:]], ["GPT-6.2-Sol medium", "Gemini 4 Neon"])
-        self.assertNotIn("Opus", " ".join(roomy[0]))
-        low = drawn(160, 3)  # Codex: no row left below, so it follows the first one
-        self.assertTrue(low[1][0].endswith("  GPT-6.2-Sol medium"), low)
-        self.assertEqual([len(c) for c in low], [2, 2, 2])
-        held = [("claude", MANY[0][1]), ("codex", {**MANY[1][1], "cards": {"count": 2, "ends": [NOW + 864000] * 2}})]
-        _, columns, _ = layout.footer(SESSION, held, 160, 4, False, NOW)
-        self.assertIn("reset ×2", flat(columns[1][1]))  # the cards make room for the name
-        self.assertEqual(flat(columns[1][2]).strip(), "GPT-6.2-Sol medium")
-        narrow = " ".join(l for c in drawn(75) for l in c)  # the names go before any number does
+    def test_one_row_per_agent_and_one_column_per_kind(self):
+        plans = [MANY[0], ("codex", {**MANY[1][1], "speed": 37}), ("agy", {**MANY[2][1], "speed": 153}), MANY[3]]
+
+        def drawn(room, height=4, host="claude", **more):
+            return [flat(l) for l in layout.lines(*layout.footer({**SESSION, "plan": host, **more}, plans, room, height, False, NOW))]
+        top, *rows = drawn(200, 5)
+        self.assertEqual(top.split()[0], "ctx")  # only what this session has
+        self.assertTrue(top.endswith("41%   shop-checkout-service checkout-page +682"), top)
+        self.assertEqual(len(rows), 4)
+        for row, inside in zip(rows, (("Opus 5.6 high", "85 tok/s", "34%"), ("GPT-6.2-Sol medium", "37 tok/s"), ("Gemini 4 Neon", "153 tok/s"), ("copilot", "82%"))):
+            for text in inside:
+                self.assertIn(text, row)
+            self.assertNotIn("ctx", row)
+        for kind, of in (("tok/s", 3), ("5h ", 3), ("7d ", 3)):
+            self.assertEqual(len({r.index(kind) for r in rows if kind in r}), 1, (kind, rows))
+            self.assertEqual(sum(kind in r for r in rows), of)
+        self.assertEqual(rows[3].index("mo "), rows[0].index("7d "))
+        self.assertNotIn("tok/s", drawn(200, 5, speed=None)[1])
+        self.assertEqual([top] + rows, drawn(400, 5))  # a wide screen does not stretch it
+        self.assertEqual(len(drawn(200, 5, context=None, dir="", added=0)), 4)  # nothing to say about the session: no empty row
+        plans[0] = ("claude", plan(w("7d", 71, 55), w("Fable", 14, 34)))  # no short window: the third one takes its place
+        rows = drawn(200, 5)[1:]
+        self.assertEqual((rows[0].index("Fable ") + 3, rows[0].index("7d ")), (rows[1].index("5h "), rows[1].index("7d ")))
+        rows = drawn(200, 4)  # one row too few: the session shares the row of its agent
+        self.assertEqual(len(rows), 4)
+        for text in ("Opus 5.6 high", "85 tok/s", "Fable ", "ctx ", "41%", "shop-checkout-service"):
+            self.assertIn(text, rows[0])
+        self.assertLessEqual(len(rows[0]), layout.WIDEST)
+        plans[0] = ("claude", plan(w("7d", 71, 55)))  # and no third one: the context
+        rows = drawn(200, 4)
+        self.assertEqual((rows[0].index("ctx ") + 1, rows[0].index("7d ")), (rows[1].index("5h "), rows[1].index("7d ")))
+        plans[0] = MANY[0]
+        self.assertIn("85 tok/s", drawn(200, 3, "codex")[0])  # Codex: three rows
+        self.assertEqual(len(drawn(260, 3, "codex")), 3)
+        for number in ("GPT-6.2-Sol", "37 tok/s", "34%", "60%", "41%"):
+            self.assertIn(number, " ".join(drawn(80)))
+        narrow = " ".join(drawn(62))  # speeds go first, then names, before any number does
+        self.assertNotIn("tok/s", narrow)
+        self.assertIn("GPT-6.2-Sol", narrow)
+        narrow = " ".join(drawn(45))
         self.assertNotIn("GPT", narrow)
-        for number in ("34%", "71%", "14%", "60%", "9%", "28%"):
+        for number in ("34%", "71%", "60%", "9%", "82%", "41%"):
             self.assertIn(number, narrow)
 
     def test_current_cli_leads_and_the_rest_stay(self):
-        _, columns, _ = layout.footer({**SESSION, "plan": "agy"}, MANY[:4], 200, logos=False, now=NOW)
-        self.assertEqual(flat(columns[0][0])[:7], "    5h ")  # its name is on the first row, right above
-        self.assertEqual([flat(c[0]).split()[0] for c in columns[1:]], ["claude", "codex", "copilot"])
+        first, columns, _ = layout.footer({**SESSION, "plan": "agy"}, MANY[:4], 200, logos=False, now=NOW)
+        self.assertIn("28%", flat(first))
+        self.assertEqual([flat(l).split()[0] for l in columns[0]], ["claude", "codex", "copilot"])
+        _, columns, _ = layout.footer({**SESSION, "plan": "agy"}, MANY[:9], 200, logos=False, now=NOW)  # more agents than rows
+        self.assertEqual([flat(l).split()[0] for c in columns for l in c], ["claude", "codex", "copilot", "cursor", "kimi", "glm", "deepseek", "qwen"])
 
     def test_a_window_too_many_does_not_shrink_the_rest(self):
-        plans = [("codex", plan(w("5h", 60, 9000), w("7d", 9, 500000))), ("claude", plan(w("5h", 34, 7000), w("7d", 71, 200000), w("Fable", 14, 100000)))]
+        plans = [("codex", plan(w("5h", 60), w("7d", 9, 140))), ("claude", plan(w("5h", 34), w("7d", 71, 55), w("Fable", 14, 34)))]
         _, columns, _ = layout.footer({**SESSION, "plan": "codex"}, plans, 112, 3, now=NOW)
-        self.assertEqual(len(columns[1]), 2)
-        self.assertIn(layout.BAR["on"], flat(columns[1][0]))
-        self.assertRegex(flat(columns[1][0]), r"34% .*\d\d:\d\d")
+        self.assertIn(layout.BAR["on"], flat(columns[0][1]))
+        self.assertIn("71%", flat(columns[0][1]))
 
     def test_one_line_hosts(self):
         first, columns, _ = layout.footer({**SESSION, "account": None, "speed": None, "dir": "", "added": 0}, MANY[:3], 120, 1, now=NOW)
@@ -132,9 +155,24 @@ class Layout(unittest.TestCase):
         self.assertIn("41%   5h ", flat(first))
         self.assertIn("   7d ", flat(first))
 
+    def test_fits_whatever_windows_the_account_has(self):
+        shapes = ([w("5h", 34, 2), w("7d", 71, 55), w("Fable", 14, 34)], [w("5h", 34, 2), w("7d", 71, 55)], [w("7d", 71, 55), w("Fable", 14, 34)], [w("7d", 71, 55)], [])
+        for windows in shapes:
+            plans = [("claude", plan(*windows)), *MANY[1:3]]
+            for room in range(42, 260, 9):
+                rows = [flat(r) for r in layout.lines(*layout.footer(SESSION, plans, room, now=NOW))]
+                self.assertLessEqual(max(map(len, rows)), min(room, layout.WIDEST), (windows, room))
+                for number in ["41%", "60%", "9%", "28%"] + [f"{x['used']}%" for x in windows if x["label"] != "Fable"]:
+                    self.assertIn(number, " ".join(rows), (windows, room))
+
+    def test_a_third_window_that_came_back_says_so(self):
+        gone = [w("5h", 5), {**w("7d", 97), "reset": int(NOW - 60)}, {**w("Fable", 96), "reset": int(NOW - 60)}]
+        rows = layout.lines(*layout.footer(SESSION, [("claude", plan(*gone))], 200, 5, now=NOW))
+        self.assertEqual(flat(rows[1]).count("↻"), 2)
+
     def test_path_is_only_the_folder(self):
-        first = flat(layout.footer(SESSION, MANY[:3], 200, now=NOW)[0])
-        self.assertIn("shop-checkout-service checkout-page  +682", first)
+        first = flat(layout.footer({**SESSION, "dir": "/way/down/shop"}, MANY[1:3], 200, now=NOW)[0])
+        self.assertIn("shop checkout-page +682", first)
         self.assertNotIn("way", first)
         self.assertNotIn("-0", first)
         self.assertNotIn("main", flat(layout.footer({**SESSION, "branch": "main"}, MANY[:3], 200, now=NOW)[0]))
@@ -169,11 +207,122 @@ class Layout(unittest.TestCase):
         self.assertEqual(pick({"COLORFGBG": "0;15"}, system="dark"), "mid")
         self.assertEqual(pick({"TERM_PROGRAM": "Kaku", "COLORFGBG": "0;15"}, system="dark", theme={"Kaku": "system"}), "dark")
 
+    def test_codex_takes_the_theme_of_the_terminals_it_is_open_in(self):
+        ps = "\n".join(("1 0 ?? /sbin/launchd", "10 1 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty", "11 10 ttys001 /usr/bin/login", "12 11 ttys001 -zsh",
+                        "13 12 ttys001 /Applications/Some App/codex", "20 1 ?? /Applications/Kaku.app/Contents/MacOS/kaku-gui", "21 20 ttys002 -zsh",
+                        "30 1 ?? /opt/codex"))
+
+        def seen(ps):
+            def run(cmd, **_):
+                return mock.Mock(stdout=ps if cmd[0] == "ps" else "background = #1e1e2e\n" if cmd[-1] == "+show-config" else "")
+            with mock.patch.dict(os.environ, {"TERM_PROGRAM": "Kaku", "COLORFGBG": "0;15"}), mock.patch.object(paint.subprocess, "run", run), \
+                    mock.patch.object(paint.sys, "platform", "darwin"):
+                where = cli.terminals("codex")
+                return where, cli.looks({**store.DEFAULTS, "theme": {"Kaku": "system", "default": "auto"}}, where)[0]
+        self.assertEqual(seen(ps), ({"ghostty"}, "dark"))  # not the light of the window the background process came from
+        self.assertEqual(seen(ps + "\n22 21 ttys002 codex"), ({"ghostty", "Kaku"}, "mid"))  # one tree for both: what reads on both
+        self.assertEqual(seen(ps.replace("ttys001 /Applications/Some", "?? /Applications/Some")), ({""}, "mid"))
+
     def test_codex_tree(self):
         first, columns, hidden = layout.footer({**SESSION, "plan": "codex"}, MANY, 220, now=NOW)
         tree = paint.tree(first, columns, hidden, "mid", lambda c, i: c)
         self.assertLessEqual(paint.nodes(tree), 256)
         self.assertLess(len(json.dumps(tree)), 65536)
+
+
+class Speeds(unittest.TestCase):
+    """Only times, token counts and names are read, from the shapes each CLI writes."""
+
+    def log(self, name, entries):
+        path = os.path.join(TMP, "logs", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in entries)
+        return path
+
+    def at(self, seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(1_790_000_000 + seconds)) + ".500Z"
+
+    def test_claude(self):
+        def said(at, tokens, message="m1", **more):
+            return {"type": "assistant", "timestamp": self.at(at), "effort": "high", "message": {"id": message, "model": "claude-opus-5-6", "usage": {"output_tokens": tokens}}, **more}
+        asked = {"type": "user", "timestamp": self.at(0), "message": {"content": "hi"}}
+        path = self.log("claude.jsonl", [asked, said(4, 900), said(10, 900), said(11, 20, "m2"), said(12, 5000, "m3", isSidechain=True), "{broken"])
+        self.assertEqual(speeds.of("claude", path), {"speed": 90, "model": "claude-opus-5-6", "effort": "high"})
+
+    def codex(self, *replies, junk=0):
+        out = [{"timestamp": self.at(0), "type": "turn_context", "payload": {"effort": "high"}}]
+        for start, end, tokens in replies:
+            out += [{"timestamp": self.at(start), "ordinal": 1, "type": "response_item", "payload": {"type": "custom_tool_call_output", "output": "x" * junk}},
+                    {"timestamp": self.at(end), "ordinal": 2, "type": "token_usage_record", "payload": {"model": "gpt-6.3-astra", "usage": {"output_tokens": tokens}}}]
+        return out
+
+    def test_codex(self):
+        short = self.log("codex.jsonl", self.codex((0, 10, 400)) + [json.loads(json.dumps(e).replace("astra", "sol")) for e in self.codex((12, 13, 20))])
+        self.assertEqual([speeds.of("codex", short)[k] for k in ("speed", "model")], [None, "gpt-6.3-sol"])  # too short for a speed, but it is another model
+        self.assertEqual(speeds.of("codex", self.log("codex.jsonl", self.codex((0, 10, 400), (12, 22, 600), (23, 24, 50)))),
+                         {"speed": 60, "model": "gpt-6.3-astra", "effort": "high"})
+        big = self.log("codex-big.jsonl", self.codex((0, 10, 400), (12, 22, 600)) + [{"timestamp": self.at(30), "type": "response_item", "payload": {"type": "message", "x": "y" * 500_000}}])
+        self.assertEqual(speeds.of("codex", big)["speed"], 60)  # one line longer than the first look
+        with open(big, "a", encoding="utf-8") as f:  # caught in the middle of writing the next one
+            f.write('{"timestamp": "x", "type": "token_usage_record", "payl')
+        self.assertEqual(speeds.of("codex", big)["speed"], 60)
+        odd = self.log("odd.jsonl", ["[1]", "null", {"type": "user", "timestamp": 1e400}, {"type": "assistant", "timestamp": [], "message": 3}])
+        for plan in speeds.READ:
+            self.assertEqual(speeds.of(plan, odd), {})
+
+    def test_agy(self):
+        def step(at, tokens=None):
+            return {"type": "PLANNER_RESPONSE" if tokens else "GENERIC", "created_at": self.at(at), **({"output_tokens": tokens, "model": "gemini-4-neon-high"} if tokens else {})}
+        path = self.log("agy.jsonl", [step(0, 1500), step(10), step(11, 4000)])
+        os.utime(path, (1_790_000_031.5,) * 2)
+        self.assertEqual(speeds.of("agy", path), {"speed": 200, "model": "gemini-4-neon", "effort": "high"})  # the last one ends with the file
+        path = self.log("agy.jsonl", [step(0, 1500), step(10), step(11, 150), step(12)])
+        away = self.log("agy.jsonl", [step(0, 1500), step(10), step(11, 4000), {"type": "USER_INPUT", "created_at": self.at(9000)}])
+        self.assertEqual(speeds.of("agy", away)["speed"], 150)  # who knows when that one ended
+        path = self.log("agy.jsonl", [step(0, 1500), step(10), step(11, 150), step(12)])
+        self.assertEqual(speeds.of("agy", path)["speed"], 150)  # whole seconds say nothing about a reply of one second
+
+    def test_the_others(self):
+        ms = lambda at: 1_790_000_000_000 + at * 1000
+        self.assertEqual(speeds.of("copilot", self.log("copilot.jsonl", [
+            {"type": "assistant.turn_start", "timestamp": self.at(0), "data": {"turnId": "1"}},
+            {"type": "assistant.message", "timestamp": self.at(5), "data": {"outputTokens": 500, "model": "gpt-6.2-sol"}}])), {"speed": 100, "model": "gpt-6.2-sol", "effort": ""})
+        self.assertEqual(speeds.of("qwen", self.log("qwen.jsonl", [
+            {"type": "tool_result", "timestamp": self.at(0)},
+            {"type": "assistant", "timestamp": self.at(4), "model": "qwen4-coder", "usageMetadata": {"candidatesTokenCount": 200}}])), {"speed": 50, "model": "qwen4-coder", "effort": ""})
+        self.assertEqual(speeds.of("kimi", self.log("kimi.jsonl", [
+            {"type": "llm.request", "time": ms(0)}, {"type": "context.append_loop_event", "time": ms(1)},
+            {"type": "usage.record", "time": ms(10), "model": "kimi-k3", "usage": {"output": 300}}])), {"speed": 30, "model": "kimi-k3", "effort": ""})
+
+    def test_odd_logs_cost_only_the_number(self):
+        for plan_ in speeds.READ:
+            for odd in ([], ["{}"], ["[]", "null", "7"], ['{"type": "assistant", "timestamp": 5}'], ['{"type":"token_usage_record"}'], ["\x00"]):
+                self.assertEqual(speeds.of(plan_, self.log("odd.jsonl", odd)), {}, (plan_, odd))
+            self.assertEqual(speeds.of(plan_, os.path.join(TMP, "nothing")), {})
+
+    def test_only_while_it_works_and_the_model_is_remembered(self):
+        path = self.log("run.jsonl", self.codex((0, 10, 400)))
+        store.save("codex", {"windows": [w("5h", 1)]})
+        store.write(os.path.join(store.CACHE, "models.json"), {"codex": ["GPT-6.2-Sol", "low"]})
+        with mock.patch.object(speeds, "logs", lambda plan_, folder: [path] if plan_ == "codex" else []), mock.patch.object(speeds, "SHARED", 0), \
+                mock.patch.object(speeds, "OLD", 1e9):
+            got = dict(hosts.plans(store.DEFAULTS, "claude"))["codex"]
+            self.assertEqual((got["speed"], got["model"], got["effort"]), (40, "GPT-6.3-Astra", "high"))
+            self.assertEqual(store.models()["codex"], ("gpt-6.3-astra", "high"))
+            quiet = {**store.DEFAULTS, "session": ["model"]}
+            self.assertIsNone(dict(hosts.plans(quiet, "claude"))["codex"]["speed"])
+            os.utime(path, (time.time() - speeds.FRESH - 5,) * 2)
+            got = dict(hosts.plans(store.DEFAULTS, "claude"))["codex"]
+            self.assertEqual((got["speed"], got["model"]), (None, "GPT-6.3-Astra"))
+            os.utime(path)
+            with mock.patch.object(speeds, "SHARED", 60):  # the next terminal takes the answer of this one
+                first = speeds.running("codex")
+                with mock.patch.object(speeds, "newest", side_effect=AssertionError):
+                    self.assertEqual((first["speed"], speeds.running("codex")), (40, first))
+            with mock.patch.object(speeds, "OLD", 900):  # someone wrote to it again: hours later that is not its speed
+                self.assertEqual(speeds.running("codex"), {})
+        self.assertEqual(hosts.spoken("gemini-4-neon"), "Gemini 4 Neon")
 
 
 class Sources(unittest.TestCase):
@@ -394,6 +543,16 @@ class Hosts(unittest.TestCase):
             self.assertEqual(hosts.read("claude", {}, config)["account"], "cc2")
         self.assertEqual([p for p, _ in hosts.plans(config, "codex")], ["claude@cc2"])
 
+    def test_a_free_copilot_nobody_uses_is_not_shown(self):
+        for used, shown in ((0, False), (3, True)):
+            store.save("copilot", {"windows": [w("chat", used), w("code", 0)]})
+            self.assertEqual("copilot" in dict(hosts.plans({**store.DEFAULTS, "order": ["copilot"]}, "claude")), shown)
+            self.assertIn("copilot", dict(hosts.plans(store.DEFAULTS, "copilot")))
+
+    def test_a_paid_copilot_is_shown_at_zero(self):
+        store.save("copilot", {"windows": [w("mo", 0)]})
+        self.assertIn("copilot", dict(hosts.plans(store.DEFAULTS, "claude")))
+
     def test_an_idle_session_does_not_overwrite_newer_numbers(self):
         def send(session, used):
             hosts.read("agy", {"session_id": session, "quota": {"gemini-5h": {"remaining_fraction": 1 - used / 100, "reset_time": NOW + 9000}}}, store.DEFAULTS)
@@ -463,7 +622,7 @@ class Hosts(unittest.TestCase):
         store.write(path, {"rows": "four", "hide": "agy", "order": ["codex"], "logos": True, "nonsense": 1})
         with mock.patch.object(store, "CONFIG", path):
             config = store.config()
-        self.assertEqual((config["rows"], config["hide"], config["order"], config["logos"]), (4, [], ["codex"], True))
+        self.assertEqual((config["rows"], config["hide"], config["order"], config["logos"]), (5, [], ["codex"], True))
 
     def test_second_account_without_config_is_kept_apart(self):
         store.save("claude", {"windows": [w("7d", 1)]})
@@ -557,7 +716,7 @@ class Setup(unittest.TestCase):
         for here, shown in (("/a/shop", " shop"), ("/a/shop/api", "shop/api"), ("/a/shop/api/v2", "shop/…/v2"), ("/b/shopping", " shopping")):
             s = hosts.plain("claude", {"workspace": {"current_dir": here, "project_dir": "/a/shop"}, "model": "X"})
             first = layout.footer({**s, "branch": ""}, MANY[:2], 120, 4, now=NOW)[0]
-            self.assertTrue("".join(t for t, _ in first).endswith(shown), first)
+            self.assertTrue("".join(t for t, _ in first).strip() == shown.strip(), first)
 
     def test_broken_file_is_left_alone(self):
         with self.assertRaises(ValueError):

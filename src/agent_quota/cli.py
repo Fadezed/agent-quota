@@ -54,18 +54,53 @@ def screen(program=None):
     return min(filter(None, map(width_of, ttys)), default=None)
 
 
-def looks(config):
-    """→ theme, logos?; also picks the bar this terminal can draw without holes."""
-    program = os.environ.get("TERM_PROGRAM", "")
+APPS = {"ghostty": "ghostty", "kaku-gui": "Kaku", "wezterm-gui": "WezTerm", "iTerm2": "iTerm.app", "Terminal": "Apple_Terminal", "kitty": "kitty"}
+
+
+def terminals(program):
+    """→ which terminals `program` is open in, by the names they give themselves ("" for one we do not know).
+
+    Codex draws all its windows from one background process, whose environment is that of the window it was first opened in."""
+    import subprocess
+    try:
+        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,tty=,comm="], capture_output=True, text=True, timeout=2).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return {""}
+    rows = {r[0]: r[1:] for r in (r.split(None, 3) for r in rows) if len(r) == 4}
+    found = set()
+    for parent, tty, path in rows.values():
+        if os.path.basename(path) != program or "?" in tty or tty == "-":
+            continue
+        for _ in range(20):
+            if parent not in rows or os.path.basename(path) in APPS:
+                break
+            parent, _, path = rows[parent]
+        found.add(APPS.get(os.path.basename(path), ""))
+    return found or {""}
+
+
+def looks(config, programs=None):
+    """→ theme, logos?; also picks the bar this terminal can draw without holes. `programs`: see paint.theme."""
+    if programs is not None:
+        each = [look(config, p, "") for p in programs]
+        glyph = each[0][0] if len({g for g, _ in each}) == 1 else "line"
+        logos = all(l for _, l in each)
+    else:
+        glyph, logos = look(config, os.environ.get("TERM_PROGRAM", ""), os.environ.get("TERM", ""))
+    layout.BAR["on"] = layout.BAR["off"] = {"band": layout.BAND, "line": "━", "block": "█"}.get(glyph, "━")
+    return paint.theme(config, programs), logos
+
+
+def look(config, program, term):
+    """→ (bar, logos?) for one terminal"""
     glyph = config["bar"]
     if glyph == "auto":  # these draw block symbols themselves; elsewhere it depends on the font
-        glyph = "band" if program in ("Kaku", "WezTerm", "ghostty", "iTerm.app", "kitty") or "kitty" in os.environ.get("TERM", "") else "line"
-    layout.BAR["on"] = layout.BAR["off"] = {"band": layout.BAND, "line": "━", "block": "█"}.get(glyph, "━")
+        glyph = "band" if program in ("Kaku", "WezTerm", "ghostty", "iTerm.app", "kitty") or "kitty" in term else "line"
     logos = config["logos"]
     if logos == "auto":
         fonts = [os.path.expanduser(p) for p in ("~/Library/Fonts/AgentQuotaLogos.ttf", "~/.local/share/fonts/AgentQuotaLogos.ttf")]
         logos = program in ("Kaku", "WezTerm", "ghostty", "Apple_Terminal", "iTerm.app") and any(map(os.path.exists, fonts))
-    return paint.theme(config), bool(logos)
+    return glyph, bool(logos)
 
 
 def wake(config):
@@ -78,11 +113,11 @@ def wake(config):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def draw(host, payload, room):
+def draw(host, payload, room, programs=None):
     """→ what layout.footer returns, plus the theme."""
     config = store.config()
     s = hosts.read(host, payload, config)
-    theme, logos = looks(config)
+    theme, logos = looks(config, programs)
     rows = min(int(config["rows"]), hosts.ROWS.get(host, 9))
     first, columns, hidden = layout.footer(s, hosts.plans(config, host), room, rows, logos, parts=config["session"])
     wake(config)
@@ -109,9 +144,10 @@ def demo(count):
                ("agy", [w("5h", 28, 3), w("7d", 60, 26)]), ("copilot", [w("mo", 82, 140)]), ("cursor", [w("mo", 44, 140)]),
                ("kimi", [w("5h", 100, 2), w("7d", 40, 70)]), ("glm", [w("5h", 12, 2), w("7d", 33, 90)]), ("deepseek", [])]
     models = {"codex": ("GPT-6.2-Sol", "high"), "agy": ("Gemini 4 Neon", "high")}
-    plans = [(p, {"windows": ws, "at": now, **(dict(zip(("model", "effort"), models[p])) if p in models else {}), **({} if ws else {"balance": {"amount": 12.4, "currency": "USD"}})}) for p, ws in made_up[:count]]
+    speeds = {"codex": 37, "agy": 153}
+    plans = [(p, {"windows": ws, "at": now, "speed": speeds.get(p), **(dict(zip(("model", "effort"), models[p])) if p in models else {}), **({} if ws else {"balance": {"amount": 12.4, "currency": "USD"}})}) for p, ws in made_up[:count]]
     theme, logos = looks(store.config())
-    s = {"plan": "claude", "model": "Opus 5.6", "effort": "high", "context": 41, "dir": "~/shop", "branch": "feat/cart", "added": 120, "removed": 30}
+    s = {"plan": "claude", "model": "Opus 5.6", "effort": "high", "speed": 85, "context": 41, "dir": "~/shop", "branch": "feat/cart", "added": 120, "removed": 30}
     print(paint.ansi(layout.lines(*layout.footer(s, plans, (screen() or 100) - 2, logos=logos)), theme))
 
 
