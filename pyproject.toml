@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-quota"
+description = "How much of every AI coding plan you have used, in the footer of the CLI you are in."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "FadeZed" }]
+requires-python = ">=3.9"
+dependencies = []
+dynamic = ["version"]
+keywords = ["statusline", "claude-code", "codex", "antigravity", "copilot", "cursor", "kimi", "glm", "qwen", "doubao", "usage", "quota"]
+
+[project.urls]
+Homepage = "https://www.fadezed.com/agent-quota/"
+Source = "https://github.com/Fadezed/agent-quota"
+Issues = "https://github.com/Fadezed/agent-quota/issues"
+
+[project.scripts]
+agent-quota = "agent_quota.cli:main"
+
+[tool.setuptools]
+license-files = ["LICENSE", "assets/logos/LICENSE-lobe-icons"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agent_quota = ["fonts/*.ttf"]
+
+[tool.setuptools.dynamic]
+version = { attr = "agent_quota.__version__" }

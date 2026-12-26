@@ -1,0 +1,178 @@
+"""What each CLI tells its footer, turned into one shape.
+
+    {"plan", "model", "effort", "account", "context", "dir", "project", "branch", "added", "removed", "speed"}
+
+plus the limits it already knows, which are fresher than anything we could ask for.
+"""
+import json
+import os
+import re
+
+from . import sources, store
+
+NAMES = ("claude", "codex", "agy", "cursor", "copilot", "qoder", "qwen", "kimi")
+ROWS = {"kimi": 1, "qwen": 2, "codex": 3}  # how many lines the CLI shows at most
+
+
+def dig(d, *names):
+    for name in names:
+        d = d.get(name) if isinstance(d, dict) else None
+    return d
+
+
+def branch(folder):
+    """The branch from .git/HEAD: no git process, no lock."""
+    while folder and folder != os.path.dirname(folder):
+        git = os.path.join(folder, ".git")
+        try:
+            if os.path.isfile(git):  # a worktree
+                with open(git, encoding="utf-8") as f:
+                    git = os.path.join(folder, f.read().split("gitdir:")[1].strip())
+            with open(os.path.join(git, "HEAD"), encoding="utf-8") as f:
+                head = f.read().strip()
+            return head[16:] if head.startswith("ref: refs/heads/") else head[:7]
+        except (OSError, IndexError):
+            folder = os.path.dirname(folder)
+    return ""
+
+
+def speed(path):
+    """Output tokens per second of the last real reply in a Claude Code transcript."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 400_000))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+    except (OSError, TypeError):
+        return None
+    before = start = message = rate = None
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or not e.get("timestamp"):
+            continue
+        at = sources.when(e["timestamp"])
+        if at is None:
+            continue
+        if e["type"] == "assistant":
+            if dig(e, "message", "id") != message:
+                message, start = dig(e, "message", "id"), before
+            tokens = dig(e, "message", "usage", "output_tokens") or 0
+            if start is not None and at > start and tokens >= 100:  # short replies are mostly waiting
+                rate = round(tokens / (at - start))
+        before = at
+    return rate
+
+
+def account(config):
+    """→ (label, folder) of the Claude account this process runs with; "" for the default one."""
+    folder = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+    for label, other in {**config["claude_accounts"], "": "~/.claude"}.items():
+        if os.path.realpath(os.path.expanduser(other)) == os.path.realpath(folder):
+            return label, folder
+    return os.path.basename(folder.rstrip("/")), folder
+
+
+def plain(host, d):
+    """The fields nearly every CLI copied from Claude Code."""
+    model = d.get("model")
+    folder = dig(d, "workspace", "current_dir") or d.get("cwd") or ""
+    effort = dig(d, "effort", "level") or dig(d, "model", "effort") or dig(d, "model", "reasoning_level") or dig(d, "model", "param_summary")
+    name = (model.get("display_name") or model.get("id") or "") if isinstance(model, dict) else str(model or "")
+    if effort:  # "Gemini 4 Neon (High)" already says it
+        name = re.sub(r"\s*\(" + re.escape(str(effort)) + r"\)$", "", name, flags=re.I)
+    used = dig(d, "context_window", "used_percentage")
+    if used is None and dig(d, "context_window", "current_usage") and dig(d, "context_window", "displayed_context_limit"):
+        now = d["context_window"]["current_usage"]
+        now = sum(v for v in now.values() if isinstance(v, (int, float))) if isinstance(now, dict) else now
+        used = now / d["context_window"]["displayed_context_limit"] * 100
+    return {"plan": host, "model": name, "effort": str(effort or ""), "context": used, "dir": folder, "project": dig(d, "workspace", "project_dir") or "",
+            "branch": dig(d, "vcs", "branch") or dig(d, "git", "branch") or branch(folder),
+            "added": dig(d, "cost", "total_lines_added") or dig(d, "metrics", "files", "total_lines_added"),
+            "removed": dig(d, "cost", "total_lines_removed") or dig(d, "metrics", "files", "total_lines_removed")}
+
+
+def limits(host, d):
+    """Limits inside the payload, if this CLI sends them."""
+    if host == "claude":
+        rows = d.get("rate_limits") or {}
+        return [sources.window(label, rows[n]["used_percentage"], rows[n].get("resets_at"))
+                for n, label in (("five_hour", "5h"), ("seven_day", "7d")) if dig(rows, n, "used_percentage") is not None]
+    if host == "agy" and d.get("quota"):
+        try:
+            return sources.agy_windows(d["quota"])
+        except ValueError:
+            return []
+    if host == "codex":
+        rows = dig(d, "account", "rate_limits") or []
+        main = next((r for r in rows if r.get("limit_id") == "codex"), rows[0] if rows else None)
+        return sources.codex_windows(main) if main else []
+    return []
+
+
+def read(host, d, config):
+    """→ session; saves the limits that came with it for the other CLIs to show."""
+    if host == "codex":
+        t = d.get("thread") or {}
+        d = {**d, "model": t.get("model"), "cwd": dig(t, "workspace", "cwd"), "context_window": dig(t, "usage", "context")}
+    s = plain(host, d)
+    plan = host
+    if host == "claude":
+        s["speed"] = speed(d.get("transcript_path"))
+        label, folder = account(config)
+        s["account"] = label if label in config["claude_accounts"] else ""
+        plan = store.claude_plan(label)
+        store.write(store.ACTIVE, {"label": label, "folder": folder})
+    try:
+        windows = limits(host, d)
+    except (TypeError, ValueError, KeyError, AttributeError):  # a changed format costs these numbers, not the footer
+        windows = []
+    if windows:
+        live(plan, windows, dig(d, "session_id") or dig(d, "conversation_id") or dig(d, "thread", "id") or d.get("transcript_path") or "")
+    return s
+
+
+def live(plan, windows, session):
+    with store.alone():
+        merge(plan, windows, session)
+
+
+def merge(plan, windows, session):
+    """An idle session keeps sending the numbers of its last reply. They are as old as the first time we saw them."""
+    import time
+    before, now = store.readings().get(plan) or {}, int(time.time())
+    seen = os.path.join(store.CACHE, "seen", store.safe(plan + "-" + str(session)[-60:]) + ".json")
+    try:
+        with open(seen, encoding="utf-8") as f:
+            last = json.load(f)
+    except (OSError, ValueError):
+        last = {}
+    if last.get("windows") == windows:
+        now = last["at"]
+        if now <= before.get("at", 0):
+            return
+    else:
+        store.write(seen, {"windows": windows, "at": now})
+    new = {w["label"] for w in windows}
+    # what the CLI does not send (Claude's per-model week) stays, with the time it was read
+    rest = [{**w, "at": w.get("at", before["at"])} for w in before.get("windows") or [] if w["label"] not in new]
+    if now - before.get("at", 0) >= 15 or [w for w in before.get("windows") or [] if w["label"] in new] != windows:
+        store.save(plan, {"windows": windows + rest, "at": now})
+
+
+def plans(config, host):
+    """Every reading worth a place, in the order of the config, with one Claude account."""
+    all_ = store.readings()
+    if host == "claude":
+        mine = account(config)[0]
+    else:  # elsewhere: the account Claude Code last ran with
+        mine = next(iter(store.claude_accounts({"claude_accounts": {}})))
+        if mine not in config["claude_accounts"] and config["claude_accounts"]:
+            mine = next(iter(config["claude_accounts"]))
+    all_ = {k: v for k, v in all_.items() if k.split("@")[0] != "claude" or k == store.claude_plan(mine)}
+    order = config["order"] or ["claude", "codex", "agy", "cursor", "copilot"]
+    rank = lambda p: order.index(p.split("@")[0]) if p.split("@")[0] in order else len(order)
+    keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance"))]
+    return sorted(keep, key=lambda x: (rank(x[0]), x[0]))

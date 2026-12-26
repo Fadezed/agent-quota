@@ -1,0 +1,21 @@
+name: The footer looks wrong / 显示有问题
+description: Cut off, missing, wrong colours, no logos
+body:
+  - type: input
+    id: cli
+    attributes:
+      label: Which CLI and its version / 哪个命令行工具、版本
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal, its width in columns, system / 终端、列数、系统
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you see (a screenshot helps) / 看到的样子，最好有截图
+    validations:
+      required: true

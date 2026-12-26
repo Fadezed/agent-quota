@@ -1,0 +1,29 @@
+name: A plan is missing or wrong / 某家的用量没显示或不对
+description: The number is missing, wrong, or `agent-quota refresh` shows an error
+body:
+  - type: markdown
+    attributes:
+      value: Never paste a key, a cookie or a token. / 不要贴密钥、cookie 或令牌。
+  - type: input
+    id: plan
+    attributes:
+      label: Which plan / 哪家的哪个套餐
+      placeholder: Doubao Coding Plan
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `agent-quota refresh` / 这条命令的输出
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the vendor's own page says / 官方页面上显示多少
+  - type: input
+    id: version
+    attributes:
+      label: Version, system, terminal / 版本、系统、终端
+      placeholder: 0.1.0, macOS 27, Ghostty

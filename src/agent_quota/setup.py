@@ -1,0 +1,338 @@
+"""Adding the footer to each CLI and taking it out again. Nothing is written before it was shown and agreed to."""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+from . import sources, store
+
+UNDO = os.path.join(os.path.dirname(store.CONFIG), "undo.json")
+MISSING = {"missing": True}
+
+
+def me():
+    """How the CLIs should call us: the installed command, or this checkout."""
+    here = os.path.abspath(sys.argv[0])
+    if os.path.basename(here) == "agent-quota" and os.access(here, os.X_OK):
+        return here
+    return shutil.which("agent-quota") or here
+
+
+def quote(path):
+    return path if re.fullmatch(r"[\w@%+=:,./-]+", path) else "'" + path.replace("'", "'\\''") + "'"
+
+
+def home(*parts):
+    return os.path.join(os.path.expanduser("~"), *parts)
+
+
+def hosts(config):
+    """[(id, name, file, where in it, what to write)] for the CLIs that are on this machine."""
+    run = f"{quote(me())} render --host "
+    folders = list(config["claude_accounts"].values()) or [os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"]
+    out = [("claude", "Claude Code", os.path.join(os.path.expanduser(f), "settings.json"), ("statusLine",),
+            {"type": "command", "command": run + "claude", "padding": 0, "refreshInterval": 60}) for f in folders]
+    out += [
+        ("codex", "Codex", os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "config.toml"), None, None),
+        ("agy", "Antigravity CLI", home(".gemini", "antigravity-cli", "settings.json"), ("statusLine",),
+         {"type": "command", "command": run + "agy", "padding": 0, "enabled": True}),
+        ("cursor", "Cursor CLI", home(".cursor", "cli-config.json"), ("statusLine",), {"type": "command", "command": run + "cursor", "padding": 0}),
+        ("copilot", "Copilot CLI", home(".copilot", "settings.json"), ("statusLine",),
+         {"type": "command", "command": run + "copilot", "padding": 0, "refreshInterval": 60}),
+        ("qoder", "Qoder CLI", home(".qoder", "settings.json"), ("statusLine",), {"type": "command", "command": run + "qoder", "padding": 0}),
+        ("qwen", "Qwen Code", home(".qwen", "settings.json"), ("ui", "statusLine"),
+         {"type": "command", "command": run + "qwen", "refreshInterval": 60, "respectUserColors": True, "hideContextIndicator": True}),
+        ("kimi", "Kimi Code", home(".kimi-code", "tui.toml"), None, None),
+    ]
+    program = {"claude": "claude", "codex": "codex", "agy": "agy", "cursor": "cursor-agent", "copilot": "copilot", "qoder": "qodercli", "qwen": "qwen", "kimi": "kimi"}
+    return [h for h in out if sources.find(program[h[0]])]
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def put(path, text):
+    """Keep a copy, then replace the file in one step, through a link if it is one, with the same permissions."""
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    mode = 0o600
+    if os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o777
+        keep = os.path.join(os.path.dirname(store.CONFIG), "backup")
+        os.makedirs(keep, mode=0o700, exist_ok=True)
+        copy = os.path.join(keep, f"{store.safe(path.strip('/'))}.{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, copy)
+        os.chmod(copy, 0o600)
+    new = f"{path}.{os.getpid()}.new"
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(new, mode)
+    os.replace(new, path)
+
+
+# ---------- JSON files
+
+def json_set(text, where, value):
+    """→ (new text, what was there). Raises ValueError when the file is not plain JSON: then we leave it alone."""
+    data = json.loads(text) if text.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    at = data
+    for name in where[:-1]:
+        at = at.setdefault(name, {})
+    before = at.get(where[-1], MISSING)
+    if value == MISSING:
+        at.pop(where[-1], None)
+    else:
+        at[where[-1]] = value
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n", before
+
+
+# ---------- TOML files: only whole lines of ours go in and out, everything else stays as typed
+
+BEGIN, END = "# agent-quota: begin", "# agent-quota: end"
+
+
+def head(header):
+    return rf"^[ \t]*\[{re.escape(header)}\][ \t]*(?:#.*)?$\n?"
+
+
+def toml_out(text):
+    """Take our lines out, and a table that has nothing left in it. Settings added next to ours stay in their table."""
+    text = re.sub(rf"^{BEGIN}\n.*?^{END}(?:\n|\Z)", "", text, flags=re.S | re.M)
+    for header in ("tui", "mcp_servers.agent-quota", "status_line"):
+        text = re.sub(head(header) + r"\s*(?=^[ \t]*\[|\Z)", "", text, flags=re.M)
+    return text.rstrip("\n") + "\n" if text.strip() else ""
+
+
+def toml_table(text, header, lines):
+    """Put lines right under [header], or add the table at the end."""
+    block = f"{BEGIN}\n{lines}\n{END}\n"
+    found = re.search(head(header), text, re.M)
+    if not found:
+        return text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"[{header}]\n{block}"
+    above = text[:found.end()]
+    return (above if above.endswith("\n") else above + "\n") + block + text[found.end():]
+
+
+def has(text, header, name):
+    """Is `name` set in [header] already, in any of the ways TOML allows that we know how to look for?"""
+    found = re.search(head(header) + r"(?s:.*?)(?=^[ \t]*\[|\Z)", text, re.M)
+    root = re.split(r"^[ \t]*\[", text, maxsplit=1, flags=re.M)[0]
+    return bool(found and re.search(rf"^[ \t]*{name}\s*=", found[0], re.M)
+                or re.search(rf"^[ \t]*{re.escape(header.split('.')[0])}\s*[.=]", root, re.M))
+
+
+def checked(before, after):
+    """Python 3.11 and later can read TOML: never write a file the CLI could not open."""
+    try:
+        import tomllib
+    except ImportError:
+        return after
+    tomllib.loads(before)
+    tomllib.loads(after)
+    return after
+
+
+def codex_text(text):
+    new = toml_out(text)
+    if has(new, "tui", "status_line_provider"):
+        raise ValueError("another footer is already set (status_line_provider)")
+    if has(new, "mcp_servers.agent-quota", "command"):
+        raise ValueError("there is already an [mcp_servers.agent-quota] we did not write")
+    new = toml_table(new, "tui", 'status_line_provider = { server = "agent-quota", tool = "statusline" }')
+    return checked(text, toml_table(new, "mcp_servers.agent-quota", f"command = {json.dumps(me())}\nargs = [\"mcp\"]\n"
+                   'env_vars = ["TERM_PROGRAM", "COLORFGBG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AGENT_QUOTA_CACHE", "AGENT_QUOTA_THEME"]'))
+
+
+def kimi_text(text):
+    new = toml_out(text)
+    if has(new, "status_line", "command"):
+        raise ValueError("another footer is already set ([status_line] command)")
+    return checked(text, toml_table(new, "status_line", f"command = {json.dumps(quote(me()) + ' render --host kimi')}"))
+
+
+TOML = {"codex": codex_text, "kimi": kimi_text}
+
+
+# ---------- commands
+
+def ask(question):
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def undo_list():
+    try:
+        with open(UNDO, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def font():
+    """The logos are one small font. Terminals find it by themselves once it is installed."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "AgentQuotaLogos.ttf")
+    to = home("Library", "Fonts") if sys.platform == "darwin" else home(".local", "share", "fonts")
+    return here, os.path.join(to, "AgentQuotaLogos.ttf")
+
+
+def setup(args):
+    """`setup`, or `setup claude codex` to add just those without asking."""
+    config, undo = store.config(), undo_list()
+    found = hosts(config)
+    wanted = [a for a in args if not a.startswith("-")]
+    print("Found: " + (", ".join(dict.fromkeys(h[1] for h in found)) or "no CLI that can show a footer") + "\n")
+    for id, name, path, where, value in found:
+        if wanted and id not in wanted:
+            continue
+        text = load(path)
+        try:
+            if where:
+                new, before = json_set(text, where, value)
+            else:
+                new, before = TOML[id](text), None
+        except (ValueError, AttributeError) as e:
+            print(f"- {name}: left alone, {path}: {e}")
+            continue
+        if new == text or (where and before == value):
+            print(f"✓ {name}: already there")
+            continue
+        print(f"{name}  {path}")
+        if where and before != MISSING:
+            print("    replaces: " + str(before.get("command", before) if isinstance(before, dict) else before)[:120])
+        if not wanted and not ask("    add the footer?"):
+            continue
+        put(path, new)
+        if not ours(before, undo.get(path)):
+            undo[path] = {"where": where, "before": before}
+        undo[path]["wrote"] = value and value["command"]
+        store.write(UNDO, undo)
+        print(f"✓ {name}: added; shows in the next session")
+    here, there = font()
+    if there in undo and os.path.exists(there):
+        shutil.copyfile(here, there)  # ours already: bring the logos up to date
+    if os.path.exists(here) and not os.path.exists(there) and (("--font" in args) if wanted else ask("Logos instead of names? Copies one small font to " + os.path.dirname(there))):
+        os.makedirs(os.path.dirname(there), exist_ok=True)
+        shutil.copyfile(here, there)
+        undo[there] = {"font": True}
+        store.write(UNDO, undo)
+        print("✓ font installed; restart the terminal to see the logos")
+    print(f"\n{store.me()} refresh shows what can be read; {store.me()} uninstall undoes this.")
+
+
+def ours(now, was):
+    """Is this the very command we wrote? A program with a similar name is not ours to take out."""
+    return bool(was and isinstance(now, dict) and now.get("command") and now["command"] == was.get("wrote"))
+
+
+def restore(path, was):
+    """→ False when there is nothing of ours in the file."""
+    text = load(path)
+    if not text.strip():
+        return False
+    if not was["where"]:
+        if BEGIN not in text:
+            return False
+        new = toml_out(text)
+        if "mcp_servers.agent-quota." in new:  # what Codex noted about us, such as approvals
+            new = re.sub(r"^[ \t]*\[mcp_servers\.agent-quota\.[^\n]*\n(?s:.*?)(?=^[ \t]*\[|\Z)", "", new, flags=re.M)
+        put(path, checked(text, new))
+        return True
+    now = json.loads(text)
+    for name in was["where"]:
+        now = now.get(name) if isinstance(now, dict) else None
+    if not ours(now, was):  # someone else's footer has moved in since
+        return False
+    put(path, json_set(text, was["where"], was["before"])[0])
+    return True
+
+
+def uninstall(args):
+    undo = undo_list()
+    for path, was in list(undo.items()):
+        try:
+            if was.get("font"):
+                done = os.path.exists(path)
+                if done:
+                    os.remove(path)
+            else:
+                done = restore(path, was)
+        except (OSError, ValueError, AttributeError) as e:
+            print(f"! {path}: {e}; remove the footer by hand")
+            continue
+        print(f"✓ {path}" if done else f"- {path}: not ours any more, left alone")
+        del undo[path]
+        store.write(UNDO, undo)  # after each one, so a failure further on loses nothing
+
+
+def secret(prompt):
+    """Read a line without showing it. Not getpass: a terminal cuts a line at 1024 bytes, and cookies are longer."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    import termios
+    print(prompt, end="", flush=True)
+    fd, got = sys.stdin.fileno(), b""
+    before = termios.tcgetattr(fd)
+    quiet = termios.tcgetattr(fd)
+    quiet[3] &= ~(termios.ECHO | termios.ICANON)
+    try:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, quiet)
+        while not got.endswith((b"\n", b"\r", b"\x04")):
+            byte = os.read(fd, 1)
+            if not byte:
+                break
+            got = got[:-1] if byte in (b"\x7f", b"\x08") else got + byte
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, before)
+        print()
+    return re.sub(r"\x1b\[20[01]~", "", got.decode("utf-8", "ignore")).strip("\r\n\x04 ")
+
+
+def add(args):
+    """Ask for a key without showing it, try it once, and keep it in a file only you can read."""
+    if not args or args[0] not in sources.API:
+        return print("Which plan? " + ", ".join(sources.API))
+    plan, (call, names, page) = args[0], sources.API[args[0]]
+    if plan in sources.COOKIES:
+        print(f"{plan} has no keys, so this takes the cookie of your login. Whoever has it is signed in as you; it is kept in\n"
+              f"{sources.KEYS}, readable only by you, and sent to {page.split('/')[2]} only. It ends with that login.\n"
+              f"Open {page}, developer tools, Network, reload, pick a request to {page.split('/')[2]}, copy its Cookie header.")
+    else:
+        print(f"{plan}: get a key at {page}\nIt is kept in {sources.KEYS} and sent to {plan} only. ({names[0]} in the environment works too.)")
+    key = secret(("cookie" if plan in sources.COOKIES else "key") + " (not shown): ")
+    if not key:
+        return
+    if not key.isascii() or not key.isprintable():
+        return print("! That does not look like one. Not saved.")
+    try:
+        if plan in sources.COOKIES:
+            key = sources.cookie(key, sources.SESSION.get(plan))
+        reading = call(key)
+    except Exception as e:
+        print("! " + sources.hidden(f"{type(e).__name__}: {e}".replace(key, "…")))
+        return print("Not saved.")
+    store.write(sources.KEYS, {**sources.keys(), plan: key})
+    store.save(plan, reading)
+    print("✓ " + ("  ".join(f"{w['label']} {w['used']}%" for w in reading.get("windows") or []) or "{amount} {currency}".format(**reading["balance"])))
+
+
+def remove(args):
+    keys = sources.keys()
+    for plan in args:
+        if keys.pop(plan, None):
+            print(f"✓ {plan}: key forgotten")
+        try:
+            os.remove(os.path.join(store.CACHE, "plans", store.safe(plan) + ".json"))
+        except OSError:
+            pass
+    store.write(sources.KEYS, keys)
