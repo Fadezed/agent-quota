@@ -37,11 +37,11 @@ def plan(*windows, **more):
     return {"windows": list(windows), "at": NOW, **more}
 
 
-MANY = [("claude", plan(w("5h", 34), w("7d", 71, 55), w("Fable", 14, 34))), ("codex", plan(w("5h", 60, 3), w("7d", 9, 150))),
-        ("agy", plan(w("5h", 28, 3), w("7d", 60, 26))), ("copilot", plan(w("mo", 82, 140))), ("cursor", plan(w("mo", 44, 140))),
+MANY = [("claude", plan(w("5h", 34), w("7d", 71, 55), w("Fable", 14, 34), model="Opus 5.6", effort="high")),
+        ("codex", plan(w("5h", 60, 3), w("7d", 9, 150), model="GPT-6.2-Sol", effort="medium")), ("agy", plan(w("5h", 28, 3), w("7d", 60, 26), model="Gemini 4 Neon")), ("copilot", plan(w("mo", 82, 140))), ("cursor", plan(w("mo", 44, 140))),
         ("kimi", plan(w("5h", 100, 2), w("7d", 40, 70))), ("glm", plan(w("5h", 12, 2), w("7d", 33, 90))),
         ("deepseek", plan(balance={"amount": 12.4, "currency": "USD"})), ("qwen", plan(w("5h", 5), w("7d", 52, 90))),
-        ("minimax", plan(w("5h", 97, 1), w("7d", 33, 90))), ("grok", plan(w("7d", 22, 90))), ("openrouter", plan(balance={"amount": 3.1, "currency": "USD"}))]
+        ("minimax", plan(w("5h", 97, 1), w("7d", 33, 90), model="A model with a very long name indeed", effort="xhigh")), ("grok", plan(w("7d", 22, 90))), ("openrouter", plan(balance={"amount": 3.1, "currency": "USD"}))]
 SESSION = {"plan": "claude", "model": "Opus 5.6", "effort": "high", "context": 41, "dir": "/a/very/long/way/down/shop-checkout-service",
            "branch": "me/shop/checkout-page", "added": 682, "removed": 0, "speed": 85, "account": "work"}
 
@@ -93,6 +93,26 @@ class Layout(unittest.TestCase):
             for height in (1, 2, 3, 4):
                 for line in drawn(2, 400, room=room, height=height):
                     self.assertLessEqual(layout.width(line), room)
+
+    def test_models_of_the_other_plans(self):
+        def drawn(room, height=4):
+            plans = [(p, {**r, "model": ""}) if p == "claude" else (p, r) for p, r in MANY[:3]]
+            first, columns, _ = layout.footer(SESSION, plans, room, height, False, NOW)
+            return [[flat(l) for l in c] for c in columns]
+        roomy = drawn(160)
+        self.assertEqual([c[2].strip() for c in roomy[1:]], ["GPT-6.2-Sol medium", "Gemini 4 Neon"])
+        self.assertNotIn("Opus", " ".join(roomy[0]))
+        low = drawn(160, 3)  # Codex: no row left below, so it follows the first one
+        self.assertTrue(low[1][0].endswith("  GPT-6.2-Sol medium"), low)
+        self.assertEqual([len(c) for c in low], [2, 2, 2])
+        held = [("claude", MANY[0][1]), ("codex", {**MANY[1][1], "cards": {"count": 2, "ends": [NOW + 864000] * 2}})]
+        _, columns, _ = layout.footer(SESSION, held, 160, 4, False, NOW)
+        self.assertIn("reset ×2", flat(columns[1][1]))  # the cards make room for the name
+        self.assertEqual(flat(columns[1][2]).strip(), "GPT-6.2-Sol medium")
+        narrow = " ".join(l for c in drawn(75) for l in c)  # the names go before any number does
+        self.assertNotIn("GPT", narrow)
+        for number in ("34%", "71%", "14%", "60%", "9%", "28%"):
+            self.assertIn(number, narrow)
 
     def test_current_cli_leads_and_the_rest_stay(self):
         _, columns, _ = layout.footer({**SESSION, "plan": "agy"}, MANY[:4], 200, logos=False, now=NOW)
@@ -385,6 +405,58 @@ class Hosts(unittest.TestCase):
         with mock.patch("time.time", return_value=NOW + 120):
             self.assertEqual(send("old", 10), 40)
             self.assertEqual(send("old", 41), 41)
+
+    def test_the_model_last_used_is_shown_elsewhere(self):
+        def send(session, model, tokens, effort="high"):
+            hosts.read("agy", {"session_id": session, "model": {"display_name": model}, "effort": {"level": effort},
+                               "context_window": {"used_percentage": 0, "total_input_tokens": tokens}}, store.DEFAULTS)
+            return store.models().get("agy")
+        store.write(os.path.join(store.CACHE, "models.json"), {})
+        self.assertIsNone(send("a", "One", 0))  # opened, not used
+        self.assertEqual(send("a", "One", 5), ("One", "high"))
+        self.assertEqual(send("b", "Two", 5), ("Two", "high"))
+        self.assertEqual(send("a", "One", 5), ("Two", "high"))  # a only redraws
+        self.assertEqual(send("a", "One", 9), ("One", "high"))
+        hosts.read("agy", {"session_id": "c", "model": "Three", "cost": {"total_api_duration_ms": 9},
+                           "context_window": {"used_percentage": 0, "email": "me@example.com"}}, store.DEFAULTS)
+        self.assertEqual(store.models()["agy"], ("Three", ""))  # the share is rounded down to 0, but it has answered
+        for name in os.listdir(os.path.join(store.CACHE, "seen")):
+            with open(os.path.join(store.CACHE, "seen", name)) as f:
+                self.assertNotIn("example.com", f.read())
+        send("a", "One", 12)
+        store.save("agy", {"windows": [w("5h", 1)]})
+        shown = dict(hosts.plans(store.DEFAULTS, "codex"))["agy"]
+        self.assertEqual((shown["model"], shown["effort"]), ("One", "high"))
+        self.assertNotIn("model", dict(hosts.plans(store.DEFAULTS, "agy"))["agy"])
+        self.assertNotIn("model", dict(hosts.plans({**store.DEFAULTS, "models": False}, "codex"))["agy"])
+        for junk in ([], {"agy": "x"}, {"agy": [1, 2]}):
+            store.write(os.path.join(store.CACHE, "models.json"), junk)
+            self.assertEqual(store.models(), {})
+
+    def test_sessions_with_the_id_inside_a_path_are_kept_apart(self):
+        tail = "/.system_generated/logs/a-rather-long-name-for-a-transcript-file.jsonl"
+        self.assertNotEqual(hosts.seen_file("agy", "/brain/one" + tail), hosts.seen_file("agy", "/brain/two" + tail))
+
+    def test_settings_name_the_model_until_a_footer_has_been_drawn(self):
+        home = os.path.join(TMP, "someone")
+        for path, text in ((".codex/config.toml", '# x\nmodel = "gpt-6.2-sol"\nmodel_reasoning_effort = "low"\n[profiles.a]\nmodel = "other"\n'),
+                           (".claude/settings.json", '{"model": "opus[1m]", "env": {"KEY": "secret"}}'),
+                           (".gemini/antigravity-cli/settings.json", '{"model": "Gemini 4 Neon (High)"}')):
+            os.makedirs(os.path.dirname(os.path.join(home, path)), exist_ok=True)
+            with open(os.path.join(home, path), "w") as f:
+                f.write(text)
+        with mock.patch.dict(os.environ, {"HOME": home}):
+            os.environ.pop("CODEX_HOME", None)
+            self.assertEqual(hosts.configured("codex", ""), ("gpt-6.2-sol", "low"))
+            self.assertEqual(hosts.configured("claude", "~/.claude"), ("opus[1m]", ""))
+            self.assertEqual(hosts.configured("agy", ""), ("Gemini 4 Neon", "high"))
+            self.assertEqual(hosts.configured("cursor", ""), ("", ""))
+        with mock.patch.dict(os.environ, {"HOME": TMP + "/nobody", "CODEX_HOME": TMP + "/nobody"}):
+            self.assertEqual([hosts.configured(p, "~/.claude") for p in ("codex", "claude", "agy")], [("", "")] * 3)
+        self.assertEqual(hosts.configured("claude", None), ("", ""))  # a broken config
+        for said, name in (("gpt-6.2-sol", "GPT-6.2-Sol"), ("opus[1m]", "Opus"), ("claude-opus-5-6", "Opus 5.6"), ("claude-fable-5-20260101", "Fable 5"),
+                           ("Opus 5.6 (1M context)", "Opus 5.6"), ("GPT-6.1 Terra", "GPT-6.1 Terra"), ("default", ""), ("", "")):
+            self.assertEqual(hosts.spoken(said), name)
 
     def test_a_typo_in_the_config_is_ignored(self):
         path = os.path.join(TMP, "typo.json")

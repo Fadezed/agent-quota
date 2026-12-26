@@ -4,7 +4,8 @@ A line is a list of (text, role) pairs; what colour a role is gets decided later
 layout serves ANSI hosts and Codex's UI tree.
 
     row 1      the CLI you are in: model, context, folder
-    below      one block per plan, windows stacked, the plan of this CLI first, the rest in a fixed order
+    below      one block per plan, the plan of this CLI first, the rest in a fixed order: windows stacked, then
+               the model the plan was last used with
 
 Blocks never move because of usage: people remember where each plan is.
 """
@@ -69,6 +70,7 @@ class Style:
 
 
 FULL, NORMAL, SMALL, TINY = Style(10, "full"), Style(8, "short"), Style(5, "need"), Style(0, "need")
+DATED = Style(5, "short")
 BAR = {"on": "━", "off": "━"}
 BAND = "\U0001FB0B"  # the middle third of a cell: thicker than ━, and stacked bars still do not touch
 
@@ -163,6 +165,16 @@ def with_cards(lines, plan, reading, style, logos, now, height, lead=0):
     return lines + [[("reset".rjust(room + lead) + " ", "sub"), (" " * (style.size + 1 if style.size else 0), ""), (f"×{count}".rjust(4), "text")] + until]
 
 
+def with_model(lines, plan, reading, logos, height, lead=0):
+    """What this plan was last used with: under its rows, or after the first one when there is no room below."""
+    if not reading.get("model") or not lines:
+        return lines
+    text = [(short(reading["model"], 22) + (" " + reading["effort"] if reading.get("effort") else ""), "sub")]
+    if len(lines) >= height:
+        return [lines[0] + [("  ", "")] + text] + lines[1:]
+    return lines + [[(" " * max(lead, width(tag(plan, logos))), "")] + text]
+
+
 def pack(blocks, height, room):
     """Blocks → columns no taller than `height`, or None when they do not fit in `room` cells.
 
@@ -213,10 +225,13 @@ def grid(plans, height, room, logos, now, own=None):
     n = len(plans)
     all_windows = [list(range(len(r.get("windows") or []))) for _, r in plans]
 
-    def attempt(style, keep, extra=False):
+    def attempt(style, keep, extra=False, models=0):
         def block(i, lead=0):
             lines = rows(*plans[i], style, logos, now, keep[i], lead, own)
-            return with_cards(lines, *plans[i], style, logos, now, height, lead) if extra else lines
+            named = i < models and bool(plans[i][1].get("model"))
+            if extra:  # the row below is for the model first, so that the models of all plans line up
+                lines = with_cards(lines, *plans[i], style, logos, now, height - named, lead)
+            return with_model(lines, *plans[i], logos, height, lead) if named else lines
         blocks = [block(i) for i in range(n)]
         found = spread(blocks, height, room)
         return found and settle(found, blocks, block, room, logos, plans)
@@ -228,7 +243,14 @@ def grid(plans, height, room, logos, now, own=None):
             for i, ws in enumerate(all_windows)]
     # 1. shorter bars and dates; a plan with more windows than there are rows loses the extra ones right away
     fits = [ws if len(ws) <= height else keep[i] for i, ws in enumerate(all_windows)]
-    for extra in (True, False) if any(cards(r, now)[0] for _, r in plans) else (False,):  # reset cards go before anything else does
+    held = any(cards(r, now)[0] for _, r in plans)
+    for models in range(n, 0, -1):  # then the names of models, from the last plan on
+        if plans[models - 1][1].get("model"):
+            for style in (FULL, NORMAL, DATED):
+                done = attempt(style, fits, held, models)
+                if done:
+                    return done, 0
+    for extra in (True, False) if held else (False,):  # then the reset cards
         for style in (FULL, NORMAL, SMALL):
             done = attempt(style, fits, extra)
             if done:

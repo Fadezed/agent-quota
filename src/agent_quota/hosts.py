@@ -4,6 +4,7 @@
 
 plus the limits it already knows, which are fresher than anything we could ask for.
 """
+import hashlib
 import json
 import os
 import re
@@ -75,20 +76,30 @@ def account(config):
     return os.path.basename(folder.rstrip("/")), folder
 
 
+EFFORT = re.compile(r"\s*\((none|minimal|low|medium|high|xhigh|max)\)$", re.I)
+
+
+def split(model, effort=""):
+    """→ (model, effort): "Gemini 4 Neon (High)" says both, and some CLIs send the effort once more next to it."""
+    found = EFFORT.search(model)
+    if found and (not effort or found[1].lower() == effort.lower()):
+        return model[:found.start()], effort or found[1].lower()
+    return model, effort
+
+
 def plain(host, d):
     """The fields nearly every CLI copied from Claude Code."""
     model = d.get("model")
     folder = dig(d, "workspace", "current_dir") or d.get("cwd") or ""
     effort = dig(d, "effort", "level") or dig(d, "model", "effort") or dig(d, "model", "reasoning_level") or dig(d, "model", "param_summary")
     name = (model.get("display_name") or model.get("id") or "") if isinstance(model, dict) else str(model or "")
-    if effort:  # "Gemini 4 Neon (High)" already says it
-        name = re.sub(r"\s*\(" + re.escape(str(effort)) + r"\)$", "", name, flags=re.I)
+    name, effort = split(str(name), str(effort or ""))
     used = dig(d, "context_window", "used_percentage")
     if used is None and dig(d, "context_window", "current_usage") and dig(d, "context_window", "displayed_context_limit"):
         now = d["context_window"]["current_usage"]
         now = sum(v for v in now.values() if isinstance(v, (int, float))) if isinstance(now, dict) else now
         used = now / d["context_window"]["displayed_context_limit"] * 100
-    return {"plan": host, "model": name, "effort": str(effort or ""), "context": used, "dir": folder, "project": dig(d, "workspace", "project_dir") or "",
+    return {"plan": host, "model": name, "effort": effort, "context": used, "dir": folder, "project": dig(d, "workspace", "project_dir") or "",
             "branch": dig(d, "vcs", "branch") or dig(d, "git", "branch") or branch(folder),
             "added": dig(d, "cost", "total_lines_added") or dig(d, "metrics", "files", "total_lines_added"),
             "removed": dig(d, "cost", "total_lines_removed") or dig(d, "metrics", "files", "total_lines_removed")}
@@ -129,9 +140,67 @@ def read(host, d, config):
         windows = limits(host, d)
     except (TypeError, ValueError, KeyError, AttributeError):  # a changed format costs these numbers, not the footer
         windows = []
+    session = dig(d, "session_id") or dig(d, "conversation_id") or dig(d, "thread", "id") or d.get("transcript_path") or s["dir"]
     if windows:
-        live(plan, windows, dig(d, "session_id") or dig(d, "conversation_id") or dig(d, "thread", "id") or d.get("transcript_path") or "")
+        live(plan, windows, session)
+    remember(plan, s, session, [d.get("context_window"), dig(d, "cost", "total_api_duration_ms")])
     return s
+
+
+def seen_file(plan, session):
+    """One file per session. The id may sit anywhere in what we were given, a path for instance."""
+    return os.path.join(store.CACHE, "seen", store.safe(plan + "-" + hashlib.sha256(str(session).encode()).hexdigest()[:24]) + ".json")
+
+
+def remember(plan, s, session, progress):
+    """Keep the model for the other CLIs to show. A session that only sits there redraws too, so it counts when it has moved."""
+    window, took = progress
+    if not s["model"] or isinstance(window, dict) and not (s["context"] or took or window.get("current_usage") or window.get("total_input_tokens")):
+        return  # opened, and nothing said yet
+    seen = seen_file("model-" + plan, session)
+    now = hashlib.sha256(json.dumps([s["model"], s["effort"], progress], sort_keys=True, default=str).encode()).hexdigest()
+    try:
+        with open(seen, encoding="utf-8") as f:
+            if json.load(f) == now:
+                os.utime(seen)  # still open: do not sweep it away and take it for a new one
+                return
+    except (OSError, ValueError):
+        pass
+    with store.alone():
+        store.write(seen, now)
+        known = store.models()
+        if known.get(plan) != (s["model"], s["effort"]):
+            store.write(os.path.join(store.CACHE, "models.json"), {**known, plan: [s["model"], s["effort"]]})
+
+
+def configured(plan, folder):
+    """→ (model, effort) from the settings of a CLI that has not drawn a footer yet. Only these two are read."""
+    try:
+        if plan == "codex":
+            with open(os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "config.toml"), encoding="utf-8") as f:
+                top = re.split(r"^\s*\[", f.read(), maxsplit=1, flags=re.M)[0]
+            said = dict(re.findall(r"""^\s*(model|model_reasoning_effort)\s*=\s*["']([^"'\n]+)["']""", top, re.M))
+            return said.get("model", ""), said.get("model_reasoning_effort", "")
+        path = {"claude": os.path.join(os.path.expanduser(folder), "settings.json"),
+                "agy": os.path.expanduser("~/.gemini/antigravity-cli/settings.json")}.get(plan)
+        if path:
+            with open(path, encoding="utf-8") as f:
+                said = json.load(f)
+            return split(str(said.get("model") or ""), str(said.get("effortLevel") or ""))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return "", ""
+
+
+def spoken(model):
+    """An id the way its vendor writes the name: gpt-6.2-sol → GPT-6.2-Sol, claude-opus-5-6 → Opus 5.6, opus[1m] → Opus."""
+    model = re.sub(r"\s*(\([^)]*\)|\[[^]]*\])$", "", model)
+    claude = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?", model)
+    if claude:
+        return claude[1].capitalize() + " " + ".".join(filter(None, claude.groups()[1:]))
+    if model == model.lower() and " " not in model:
+        model = "-".join("GPT" if part == "gpt" else part[:1].upper() + part[1:] for part in model.split("-"))
+    return "" if model == "Default" else model
 
 
 def live(plan, windows, session):
@@ -143,7 +212,7 @@ def merge(plan, windows, session):
     """An idle session keeps sending the numbers of its last reply. They are as old as the first time we saw them."""
     import time
     before, now = store.readings().get(plan) or {}, int(time.time())
-    seen = os.path.join(store.CACHE, "seen", store.safe(plan + "-" + str(session)[-60:]) + ".json")
+    seen = seen_file(plan, session)
     try:
         with open(seen, encoding="utf-8") as f:
             last = json.load(f)
@@ -151,6 +220,7 @@ def merge(plan, windows, session):
         last = {}
     if last.get("windows") == windows:
         now = last["at"]
+        os.utime(seen)
         if now <= before.get("at", 0):
             return
     else:
@@ -166,13 +236,20 @@ def plans(config, host):
     """Every reading worth a place, in the order of the config, with one Claude account."""
     all_ = store.readings()
     if host == "claude":
-        mine = account(config)[0]
+        mine, folder = account(config)
     else:  # elsewhere: the account Claude Code last ran with
-        mine = next(iter(store.claude_accounts({"claude_accounts": {}})))
+        mine, folder = next(iter(store.claude_accounts({"claude_accounts": {}}).items()))
         if mine not in config["claude_accounts"] and config["claude_accounts"]:
-            mine = next(iter(config["claude_accounts"]))
+            mine, folder = next(iter(config["claude_accounts"].items()))
     all_ = {k: v for k, v in all_.items() if k.split("@")[0] != "claude" or k == store.claude_plan(mine)}
     order = config["order"] or ["claude", "codex", "agy", "cursor", "copilot"]
     rank = lambda p: order.index(p.split("@")[0]) if p.split("@")[0] in order else len(order)
     keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance"))]
+    if config["models"]:
+        known = store.models()
+        for i, (p, r) in enumerate(keep):
+            name = p.split("@")[0]
+            if name != host:  # its own model is on the first row
+                model, effort = known.get(p) or configured(name, folder)
+                keep[i] = p, {**r, "model": spoken(model), "effort": effort}
     return sorted(keep, key=lambda x: (rank(x[0]), x[0]))

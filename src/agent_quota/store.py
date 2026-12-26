@@ -37,6 +37,7 @@ DEFAULTS = {
     "theme": "auto",        # auto / dark / light / mid / system; or one per terminal: {"ghostty": "dark", "default": "auto"}
     "rows": 4,              # the most lines to use
     "session": ["model", "context", "speed", "place", "changes"],
+    "models": True,         # the model and effort each plan was last used with, under its limits
     "claude_accounts": {},  # {"work": "~/.claude-work"}; the name is shown before the model
     "sources": {},          # {"codexbar": false} switches a source off
     "commands": {},         # {"mine": {"command": "my-script", "name": "Mine", "logo": "kimi"}}
@@ -110,6 +111,16 @@ def readings():
         except (OSError, ValueError):
             pass
     return out
+
+
+def models():
+    """{plan: (model, effort)} as each CLI was last seen using it."""
+    try:
+        with open(os.path.join(CACHE, "models.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        return {p: (m[0], m[1]) for p, m in data.items() if isinstance(m, list) and len(m) == 2 and all(isinstance(x, str) for x in m)}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 ACTIVE = os.path.join(CACHE, "claude-account.json")

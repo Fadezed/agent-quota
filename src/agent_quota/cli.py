@@ -108,7 +108,8 @@ def demo(count):
     made_up = [("claude", [w("5h", 34, 2), w("7d", 71, 55), w("Fable", 14, 34)]), ("codex", [w("5h", 60, 3), w("7d", 9, 150)]),
                ("agy", [w("5h", 28, 3), w("7d", 60, 26)]), ("copilot", [w("mo", 82, 140)]), ("cursor", [w("mo", 44, 140)]),
                ("kimi", [w("5h", 100, 2), w("7d", 40, 70)]), ("glm", [w("5h", 12, 2), w("7d", 33, 90)]), ("deepseek", [])]
-    plans = [(p, {"windows": ws, "at": now, **({} if ws else {"balance": {"amount": 12.4, "currency": "USD"}})}) for p, ws in made_up[:count]]
+    models = {"codex": ("GPT-6.2-Sol", "high"), "agy": ("Gemini 4 Neon", "high")}
+    plans = [(p, {"windows": ws, "at": now, **(dict(zip(("model", "effort"), models[p])) if p in models else {}), **({} if ws else {"balance": {"amount": 12.4, "currency": "USD"}})}) for p, ws in made_up[:count]]
     theme, logos = looks(store.config())
     s = {"plan": "claude", "model": "Opus 5.6", "effort": "high", "context": 41, "dir": "~/shop", "branch": "feat/cart", "added": 120, "removed": 30}
     print(paint.ansi(layout.lines(*layout.footer(s, plans, (screen() or 100) - 2, logos=logos)), theme))

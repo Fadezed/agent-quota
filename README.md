@@ -9,7 +9,7 @@
   <br><br>
 </div>
 
-The first row is the CLI you are in: model, context, folder. Below it, every plan you pay for, with how much is used and when it comes back. Open Codex and the first row is Codex; open Claude Code and it is Claude. The numbers are shared, so you see them all everywhere. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.
+The first row is the CLI you are in: model, context, folder. Below it, every plan you pay for, with how much is used and when it comes back. Open Codex and the first row is Codex; open Claude Code and it is Claude. The numbers are shared, so you see them all everywhere, and next to the other plans the model and effort you last used there. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.
 
 No dependencies, no background service, no account of ours. Python 3.9 or later, macOS or Linux.
 
@@ -81,14 +81,17 @@ Cursor and Qoder have no key for this, so `bin/agent-quota add cursor` takes the
 
 - It never opens a CLI's credential files. It asks the CLI.
 - A key or cookie you add is kept in `~/.config/agent-quota/keys.json`, readable only by you, and sent only to its own vendor. A vendor with a Chinese and an international site may be asked at both. Redirects are refused.
-- The cache (`~/.cache/agent-quota`) holds percentages, reset times, balances, session ids, and the labels and folders of your Claude accounts. No email, no key.
+- The cache (`~/.cache/agent-quota`) holds percentages, reset times, balances, model names, and the labels and folders of your Claude accounts. No email, no key.
+- Until a CLI has drawn the footer once, the model name comes from its settings file. The model and effort are the only things kept from it.
 - Asking does not use up your quota: none of these calls runs a model.
 
 ## Reading it
 
 Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@ 11:25`). `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%. `reset ×2 01-07` under Codex: you have two reset cards, and the first expires on that day (amber in its last three days). They are only counted, never used. No cards, no row.
 
-When the window is narrow it drops, in this order: long dates, bar length, calm reset times, a plan's third window, a plan's second window, bars, and last whole plans, as `+2`. Plans running out are the last to go.
+The grey line under a plan (`GPT-6.2-Sol high`) is what you last used it with, not its default. With several sessions open it is the one that moved last. When there is no row left it follows the first one.
+
+When the window is narrow it drops, in this order: long dates, bar length, the models of the other plans, reset cards, calm reset times, a plan's third window, a plan's second window, bars, and last whole plans, as `+2`. Plans running out are the last to go.
 
 ## Settings
 
@@ -102,6 +105,7 @@ When the window is narrow it drops, in this order: long dates, bar length, calm 
   "theme": "auto",
   "logos": "auto",
   "bar": "auto",
+  "models": true,
   "session": ["model", "context", "speed", "place", "changes"],
   "claude_accounts": { "home": "~/.claude", "work": "~/.claude-work" },
   "commands": { "mine": { "command": "my-script", "every": 300 } }
@@ -110,6 +114,7 @@ When the window is narrow it drops, in this order: long dates, bar length, calm 
 
 - `theme`: `auto`, `dark`, `light`, `mid` for colours that hold on both, or `system` to follow macOS. One per terminal also works: `{"ghostty": "dark", "default": "auto"}` (the names are what `$TERM_PROGRAM` says).
 - `bar`: `band` is thicker and needs a terminal that draws block symbols itself (Ghostty, WezTerm, Kaku, kitty, iTerm2); `line` works everywhere; `block` fills the whole row.
+- `models`: `false` leaves out the models of the other plans.
 - `commands`: any script that prints `{"windows": [{"label": "5h", "used": 34, "reset": 1798265498}]}` or `{"balance": {"amount": 12.4, "currency": "USD"}}`.
 
 ## Tests
