@@ -159,7 +159,7 @@ def merge(plan, windows, session):
     # what the CLI does not send (Claude's per-model week) stays, with the time it was read
     rest = [{**w, "at": w.get("at", before["at"])} for w in before.get("windows") or [] if w["label"] not in new]
     if now - before.get("at", 0) >= 15 or [w for w in before.get("windows") or [] if w["label"] in new] != windows:
-        store.save(plan, {"windows": windows + rest, "at": now})
+        store.save(plan, {**({"cards": before["cards"]} if before.get("cards") else {}), "windows": windows + rest, "at": now})
 
 
 def plans(config, host):

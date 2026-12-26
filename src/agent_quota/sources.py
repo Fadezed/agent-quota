@@ -230,12 +230,19 @@ def codex():
                 send({"method": "initialized"})
                 send({"id": 2, "method": "account/rateLimits/read"})
             elif m.get("id") == 2:
-                return {"codex": {"windows": codex_windows(m["result"]["rateLimits"])}}
+                return {"codex": {"windows": codex_windows(m["result"]["rateLimits"]), "cards": codex_cards(m["result"])}}
         raise ValueError("codex did not answer")
     finally:
         timer.cancel()
         stop()
         p.wait()
+
+
+def codex_cards(result):
+    """Reset cards: each one brings the limits back once, and most expire. We only count them, never use one."""
+    d = result.get("rateLimitResetCredits") or {}
+    ends = [when(c.get("expiresAt")) for c in d.get("credits") or [] if c.get("status", "available") == "available"]
+    return {"count": int(d.get("availableCount") or 0), "ends": sorted(e for e in ends if e)}
 
 
 def codex_windows(limits):

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 
 from . import __version__, hosts, layout, paint, store
 
@@ -100,7 +101,6 @@ def render(host):
 
 
 def demo(count):
-    import time
     now = time.time()
 
     def w(label, used, hours):
@@ -126,6 +126,10 @@ def refresh(quiet):
     print()
     for plan, r in now.items():
         what = "  ".join(f"{w['label']} {w['used']}%" for w in r.get("windows") or []) or "{amount} {currency}".format(**r["balance"])
+        if "cards" in r:
+            count, _ = layout.cards(r, time.time())
+            ends = ", ".join(time.strftime("%m-%d %H:%M", time.localtime(e)) for e in r["cards"]["ends"] if e > time.time())
+            what += f"  reset ×{count}" + (f" (until {ends})" if ends else "")
         print(f"  {plan:<12} {what}")
     missing = [p for p in sources.API if p not in results]
     if missing:

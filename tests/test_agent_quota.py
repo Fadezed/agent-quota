@@ -71,6 +71,29 @@ class Layout(unittest.TestCase):
                 self.assertEqual(parts[0][1] == 0, used == 0)
                 self.assertEqual(parts[0][1] == size, used == 100)
 
+    def test_reset_cards(self):
+        def drawn(count, *hours, room=112, height=4, host="claude"):
+            codex = plan(w("5h", 60, 3), w("7d", 9, 150), cards={"count": count, "ends": [NOW + h * 3600 for h in hours]})
+            return layout.lines(*layout.footer({**SESSION, "plan": host}, [MANY[0], ("codex", codex), MANY[2]], room, height, True, NOW))
+        day = time.strftime("%m-%d", time.localtime(NOW + 400 * 3600))
+        rows = [flat(l) for l in drawn(2, 400, 900)]
+        self.assertIn("reset", rows[3])
+        self.assertEqual(rows[3].index("×2"), rows[2].index("9%"))  # same columns as the windows above
+        self.assertEqual(rows[3].index(day), rows[2].index(time.strftime("%m-%d", time.localtime(NOW + 150 * 3600))))
+        for hours, role in ((30, "warn"), (400, "sub")):  # the date of the card is the last one in its row
+            self.assertEqual([r for t, r in drawn(1, hours)[3] if "-" in t][-1], role)
+        self.assertNotIn("reset", " ".join(map(flat, drawn(0))))
+        self.assertNotIn("reset", " ".join(map(flat, drawn(1, -5))))  # expired since we last asked
+        self.assertIn("×1", " ".join(map(flat, drawn(2, -5, 400))))
+        self.assertIn("×3", " ".join(map(flat, drawn(3))))  # a count without dates
+        rows = [flat(l) for l in drawn(2, 400, height=3, host="codex", room=140)]
+        self.assertEqual(len(rows), 3)
+        self.assertIn("reset ×2 " + day, rows[2])
+        for room in range(20, 200):
+            for height in (1, 2, 3, 4):
+                for line in drawn(2, 400, room=room, height=height):
+                    self.assertLessEqual(layout.width(line), room)
+
     def test_current_cli_leads_and_the_rest_stay(self):
         _, columns, _ = layout.footer({**SESSION, "plan": "agy"}, MANY[:4], 200, logos=False, now=NOW)
         self.assertEqual(flat(columns[0][0])[:7], "    5h ")  # its name is on the first row, right above
@@ -127,6 +150,17 @@ class Sources(unittest.TestCase):
         self.assertEqual(self.pairs(got), [("5h", 6), ("7d", 45), ("Fable", 16)])
         self.assertEqual([x["reset"] for x in got], [sources.when(t) for t in
                          ("2026-12-26T15:40:00+08:00", "2026-12-27T23:00:00+08:00", "2027-01-02T09:30:00+08:00")])
+
+    def test_codex_cards(self):
+        got = sources.codex_cards({"rateLimitResetCredits": {"availableCount": 2, "credits": [
+            {"id": "b", "status": "available", "expiresAt": 1799900000}, {"id": "a", "status": "available", "expiresAt": 1799000000},
+            {"id": "c", "status": "redeemed", "expiresAt": 1798000000}]}})
+        self.assertEqual(got, {"count": 2, "ends": [1799000000, 1799900000]})
+        self.assertEqual(sources.codex_cards({"rateLimitResetCredits": {"availableCount": 1, "credits": None}}), {"count": 1, "ends": []})
+        self.assertEqual(sources.codex_cards({}), {"count": 0, "ends": []})
+        store.save("codex", {"windows": [w("5h", 1)], "cards": got})
+        hosts.merge("codex", [w("5h", 2)], "cards")  # Codex's own footer payload has no cards: they stay
+        self.assertEqual(store.readings()["codex"]["cards"], got)
 
     def test_codex_both_spellings(self):
         a = {"primary": {"usedPercent": 60, "windowDurationMins": 300, "resetsAt": 1798265498}, "secondary": {"usedPercent": 9, "windowDurationMins": 10080}}

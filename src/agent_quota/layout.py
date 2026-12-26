@@ -15,6 +15,7 @@ from .logos import DRAWN
 from .plans import PLANS
 
 GAP = 3
+SOON = 3 * 86400  # a reset card that expires within this is worth using now
 STALE = 1800     # a reading older than this is shown grey, with the time it was taken
 WARN, LOW = 80, 95
 
@@ -142,6 +143,26 @@ def rows(plan, reading, style, logos, now, only=None, lead=0, lead_plan=None):
     return out
 
 
+def cards(reading, now):
+    """→ (how many reset cards are left, when the first of them expires)."""
+    c = reading.get("cards") or {}
+    ends = [e for e in c.get("ends") or [] if e > now]
+    return max(0, c.get("count", 0) - (len(c.get("ends") or []) - len(ends))), min(ends, default=None)
+
+
+def with_cards(lines, plan, reading, style, logos, now, height, lead=0):
+    """A row for the reset cards, in the same columns as the windows; at the end of the last row when there is no room below."""
+    count, end = cards(reading, now)
+    if not count or not lines:
+        return lines
+    until = [(" " + stamp(end, style, now, 100), "warn" if end - now < SOON else "sub")] if end else []
+    if len(lines) >= height:
+        return lines[:-1] + [lines[-1] + [("  reset ", "sub"), (f"×{count}", "text")] + until]
+    lead = max(lead, width(tag(plan, logos)))
+    room = max([2] + [cells(w["label"]) if i == 0 else cells(w["label"]) - lead for i, w in enumerate(reading["windows"])])
+    return lines + [[("reset".rjust(room + lead) + " ", "sub"), (" " * (style.size + 1 if style.size else 0), ""), (f"×{count}".rjust(4), "text")] + until]
+
+
 def pack(blocks, height, room):
     """Blocks → columns no taller than `height`, or None when they do not fit in `room` cells.
 
@@ -192,10 +213,13 @@ def grid(plans, height, room, logos, now, own=None):
     n = len(plans)
     all_windows = [list(range(len(r.get("windows") or []))) for _, r in plans]
 
-    def attempt(style, keep, upto=n):
-        blocks = [rows(p, r, style, logos, now, keep[i], 0, own) for i, (p, r) in enumerate(plans[:upto])]
+    def attempt(style, keep, extra=False):
+        def block(i, lead=0):
+            lines = rows(*plans[i], style, logos, now, keep[i], lead, own)
+            return with_cards(lines, *plans[i], style, logos, now, height, lead) if extra else lines
+        blocks = [block(i) for i in range(n)]
         found = spread(blocks, height, room)
-        return found and settle(found, blocks, lambda i, lead: rows(*plans[i], style, logos, now, keep[i], lead, own), room, logos, plans)
+        return found and settle(found, blocks, block, room, logos, plans)
 
     def used(i, w):
         return plans[i][1]["windows"][w]["used"]
@@ -204,10 +228,11 @@ def grid(plans, height, room, logos, now, own=None):
             for i, ws in enumerate(all_windows)]
     # 1. shorter bars and dates; a plan with more windows than there are rows loses the extra ones right away
     fits = [ws if len(ws) <= height else keep[i] for i, ws in enumerate(all_windows)]
-    for style in (FULL, NORMAL, SMALL):
-        done = attempt(style, fits)
-        if done:
-            return done, 0
+    for extra in (True, False) if any(cards(r, now)[0] for _, r in plans) else (False,):  # reset cards go before anything else does
+        for style in (FULL, NORMAL, SMALL):
+            done = attempt(style, fits, extra)
+            if done:
+                return done, 0
     # 2. third and fourth windows that are not running out
     done = attempt(SMALL, keep)
     if done:

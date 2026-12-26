@@ -86,7 +86,7 @@ Cursor and Qoder have no key for this, so `bin/agent-quota add cursor` takes the
 
 ## Reading it
 
-Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@ 11:25`). `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%.
+Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@ 11:25`). `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%. `reset ×2 01-07` under Codex: you have two reset cards, and the first expires on that day (amber in its last three days). They are only counted, never used. No cards, no row.
 
 When the window is narrow it drops, in this order: long dates, bar length, calm reset times, a plan's third window, a plan's second window, bars, and last whole plans, as `+2`. Plans running out are the last to go.
 

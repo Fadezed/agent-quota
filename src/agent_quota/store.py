@@ -4,6 +4,7 @@ A reading is what one source says about one plan:
 
     {"windows": [{"id": "5h", "label": "5h", "used": 34, "reset": 1798265498}],
      "balance": {"amount": 12.4, "currency": "USD"},   # only for pay-as-you-go accounts
+     "cards": {"count": 2, "ends": [1799000000]},      # reset cards and when they expire, Codex only
      "at": 1798256607}
 
 Percentages are how much is used. Accounts, emails and keys are never written here.
@@ -87,7 +88,9 @@ def sound(r):
     return (isinstance(r, dict) and number(r.get("at")) and isinstance(r.get("windows") or [], list)
             and all(isinstance(w, dict) and isinstance(w.get("label"), str) and number(w.get("used")) and (w.get("reset") is None or number(w["reset"]))
                     and number(w.get("at", 0)) for w in r.get("windows") or [])
-            and (not r.get("balance") or isinstance(r["balance"], dict) and number(r["balance"].get("amount")) and isinstance(r["balance"].get("currency"), str)))
+            and (not r.get("balance") or isinstance(r["balance"], dict) and number(r["balance"].get("amount")) and isinstance(r["balance"].get("currency"), str))
+            and (not r.get("cards") or isinstance(r["cards"], dict) and number(r["cards"].get("count")) and isinstance(r["cards"].get("ends"), list)
+                 and all(map(number, r["cards"]["ends"]))))
 
 
 def readings():
