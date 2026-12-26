@@ -6,6 +6,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
     <img src="assets/hero-light.png" width="760" alt="The footer in Claude Code: model, context and folder on top, then how much of Claude, Codex and Antigravity is used and when it comes back">
   </picture>
+  <br><br>
 </div>
 
 The first row is the CLI you are in: model, context, folder. Below it, every plan you pay for, with how much is used and when it comes back. Open Codex and the first row is Codex; open Claude Code and it is Claude. The numbers are shared, so you see them all everywhere. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.

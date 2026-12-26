@@ -6,6 +6,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.png">
     <img src="assets/hero-light.png" width="760" alt="Claude Code 里的样子：上面是模型、上下文、目录，下面是 Claude、Codex、Antigravity 各用了多少、什么时候恢复">
   </picture>
+  <br><br>
 </div>
 
 第一行是你正在用的工具：模型、上下文、目录。下面是你买的每一家：用了多少、什么时候恢复。打开 Codex，第一行就是 Codex；打开 Claude Code，第一行就是 Claude。数字是共用的，在哪个工具里都能看全。
