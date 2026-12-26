@@ -108,7 +108,7 @@ When the window is narrow it drops, in this order: long dates, bar length, calm 
 }
 ```
 
-- `theme`: `auto`, `dark`, `light`, or `mid` for colours that hold on both.
+- `theme`: `auto`, `dark`, `light`, `mid` for colours that hold on both, or `system` to follow macOS. One per terminal also works: `{"ghostty": "dark", "default": "auto"}` (the names are what `$TERM_PROGRAM` says).
 - `bar`: `band` is thicker and needs a terminal that draws block symbols itself (Ghostty, WezTerm, Kaku, kitty, iTerm2); `line` works everywhere; `block` fills the whole row.
 - `commands`: any script that prints `{"windows": [{"label": "5h", "used": 34, "reset": 1798265498}]}` or `{"balance": {"amount": 12.4, "currency": "USD"}}`.
 

@@ -1,5 +1,6 @@
 """Roles → colours, for ANSI terminals and for Codex's UI tree."""
 import os
+import re
 import subprocess
 import sys
 
@@ -16,22 +17,49 @@ THEMES = {
 }
 
 
+def ghostty():
+    """Ghostty does not tell programs its background, but answers when asked for its settings."""
+    program = os.path.join(os.environ.get("GHOSTTY_BIN_DIR") or "/Applications/Ghostty.app/Contents/MacOS", "ghostty")
+    try:
+        out = subprocess.run([program, "+show-config"], capture_output=True, text=True, timeout=2, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    said = dict(re.findall(r"^(theme|background) = (.+)$", out, re.M))
+    if re.search(r"\b(light|dark):", said.get("theme", "")):  # one theme for day, one for night
+        return system()
+    c = re.fullmatch(r"#?([0-9a-fA-F]{6})", said.get("background", "").strip())
+    if not c:
+        return None
+    r, g, b = (int(c[1][i:i + 2], 16) for i in (0, 2, 4))
+    return "light" if r * 299 + g * 587 + b * 114 > 128000 else "dark"
+
+
+def system():
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, timeout=2)
+        return "dark" if r.stdout.strip() == "Dark" else "light"
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def theme(config):
+    """A wrong guess makes the text unreadable, so anything short of certain is "mid"."""
     want = os.environ.get("AGENT_QUOTA_THEME") or config["theme"]
     if isinstance(want, dict):  # {"ghostty": "dark", "default": "auto"}
         want = want.get(os.environ.get("TERM_PROGRAM", ""), want.get("default", "auto"))
     if want in THEMES:
         return want
+    if want == "system":
+        return system() or "mid"
+    if os.environ.get("TERM_PROGRAM") == "ghostty":
+        return ghostty() or "mid"
     tail = os.environ.get("COLORFGBG", "").split(";")[-1]
-    if tail.isdigit():
-        return "light" if int(tail) in (7, 15) else "dark"
-    if sys.platform == "darwin":
-        try:
-            r = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, timeout=2)
-            return "dark" if r.stdout.strip() == "Dark" else "light"
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return "mid"
+    if not tail.isdigit():
+        return "mid"  # the system may be light while the terminal is dark
+    said = "light" if int(tail) in (7, 15) else "dark"
+    return said if system() in (said, None) else "mid"  # set when the window opened; the system may have changed since
 
 
 def colour(role, name):

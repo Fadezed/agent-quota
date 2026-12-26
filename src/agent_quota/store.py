@@ -34,7 +34,7 @@ DEFAULTS = {
     "hide": [],             # plans to leave out
     "logos": "auto",        # auto: only in terminals known to pick up the installed font; or true / false
     "bar": "auto",          # auto / band / line / block
-    "theme": "auto",        # auto / dark / light / mid
+    "theme": "auto",        # auto / dark / light / mid / system; or one per terminal: {"ghostty": "dark", "default": "auto"}
     "rows": 4,              # the most lines to use
     "session": ["model", "context", "speed", "place", "changes"],
     "claude_accounts": {},  # {"work": "~/.claude-work"}; the name is shown before the model
@@ -51,7 +51,7 @@ def config():
         data = {}
     data = data if isinstance(data, dict) else {}
     # a value of the wrong kind is ignored: a typo must not take the footer away
-    return {k: data[k] if k in data and (isinstance(data[k], type(d)) or k == "logos") else d for k, d in DEFAULTS.items()}
+    return {k: data[k] if k in data and (isinstance(data[k], type(d)) or k == "logos" or k == "theme" and isinstance(data[k], dict)) else d for k, d in DEFAULTS.items()}
 
 
 def write(path, data, mode=0o600):

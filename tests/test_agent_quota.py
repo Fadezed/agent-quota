@@ -128,6 +128,26 @@ class Layout(unittest.TestCase):
         self.assertNotIn("99", text)
         self.assertIn("$12.40", flat(layout.rows(*MANY[7], layout.FULL, False, NOW)[0]))
 
+    def test_theme_is_never_a_wrong_guess(self):
+        def pick(env, system="light", ghostty="", theme="auto"):
+            def run(cmd, **_):
+                if cmd[-1] == "+show-config":
+                    if not ghostty:
+                        raise OSError
+                    return mock.Mock(stdout=ghostty)
+                return mock.Mock(stdout="Dark\n" if system == "dark" else "")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(paint.subprocess, "run", run), mock.patch.object(paint.sys, "platform", "darwin"):
+                return paint.theme({**store.DEFAULTS, "theme": theme})
+        g = {"TERM_PROGRAM": "ghostty"}
+        self.assertEqual(pick(g, ghostty="theme = Catppuccin Mocha\nbackground = #1e1e2e\n"), "dark")  # dark terminal, light system
+        self.assertEqual(pick(g, system="dark", ghostty="background = #eff1f5\n"), "light")
+        self.assertEqual(pick(g, system="dark", ghostty="theme = light:A,dark:B\nbackground = #eff1f5\n"), "dark")
+        self.assertEqual(pick(g), "mid")
+        self.assertEqual(pick({}), "mid")
+        self.assertEqual(pick({"COLORFGBG": "0;15"}), "light")
+        self.assertEqual(pick({"COLORFGBG": "0;15"}, system="dark"), "mid")
+        self.assertEqual(pick({"TERM_PROGRAM": "Kaku", "COLORFGBG": "0;15"}, system="dark", theme={"Kaku": "system"}), "dark")
+
     def test_codex_tree(self):
         first, columns, hidden = layout.footer({**SESSION, "plan": "codex"}, MANY, 220, now=NOW)
         tree = paint.tree(first, columns, hidden, "mid", lambda c, i: c)
