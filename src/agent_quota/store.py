@@ -11,6 +11,7 @@ Percentages are how much is used. Accounts, emails and keys are never written he
 """
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -27,6 +28,30 @@ CACHE = os.environ.get("AGENT_QUOTA_CACHE") or os.path.join(
 def me():
     """What to type to run this: the name when it is installed, else the path it was started with."""
     return "agent-quota" if shutil.which("agent-quota") else sys.argv[0]
+
+
+def wrong(why):
+    """→ the exit status of a command that makes no sense; the reason goes where errors go."""
+    print(why, file=sys.stderr)
+    return 2
+
+
+def kept(seconds):
+    """Decorator: the same answer for a while. Codex has one process draw all day, a second after the last time; the other
+    CLIs start a new one for every draw and never notice."""
+    def wrap(call):
+        answers = {}
+
+        @functools.wraps(call)
+        def ask(*args):
+            at, answer = answers.get(args, (None, None))
+            if at is None or time.monotonic() - at > seconds:
+                answer = call(*args)
+                answers[args] = time.monotonic(), answer
+            return answer
+        ask.forget = answers.clear
+        return ask
+    return wrap
 
 
 DEFAULTS = {
@@ -52,7 +77,38 @@ def config():
         data = {}
     data = data if isinstance(data, dict) else {}
     # a value of the wrong kind is ignored: a typo must not take the footer away
-    return {k: data[k] if k in data and (isinstance(data[k], type(d)) or k == "logos" or k == "theme" and isinstance(data[k], dict)) else d for k, d in DEFAULTS.items()}
+    out = {k: data[k] if k in data and (isinstance(data[k], type(d)) or k == "logos" or k == "theme" and isinstance(data[k], dict)) else d for k, d in DEFAULTS.items()}
+    out["claude_accounts"] = {k: v for k, v in out["claude_accounts"].items() if isinstance(v, str)}
+    out["commands"] = {k: {**v, "every": int(v["every"])} if isinstance(v.get("every"), str) and re.fullmatch(r"[0-9]{1,9}", v["every"]) else v for k, v in out["commands"].items() if isinstance(v, dict)}  # "60" is as good as 60
+    out["commands"] = {k: v for k, v in out["commands"].items() if isinstance(v.get("command"), str) and isinstance(v.get("every", 300), (int, float))}
+    return out
+
+
+CHOICES = {"bar": ("auto", "band", "line", "block"), "theme": ("auto", "dark", "light", "mid", "system")}
+
+
+def complaints():
+    """What the footer ignores in the config file, for someone who asks."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        return [f"none of it is used: {e}"]
+    if not isinstance(data, dict):
+        return ["none of it is used: it should be a {...}"]
+    used, out = config(), []
+    for name, value in data.items():
+        if name not in DEFAULTS:
+            out.append(f'"{name}": no such setting')
+        elif name in CHOICES and isinstance(value, str) and value not in CHOICES[name]:
+            out.append(f'"{name}" is one of {", ".join(CHOICES[name])}')
+        elif name in ("claude_accounts", "commands") and isinstance(value, dict):
+            out += [f'"{name}": "{k}" cannot be used as it is' for k in value if k not in used[name]]
+        elif used[name] != value:
+            out.append(f'"{name}" should look like {json.dumps(DEFAULTS[name])}')
+    return out
 
 
 def write(path, data, mode=0o600):

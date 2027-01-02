@@ -1,24 +1,60 @@
 """python3 -m unittest discover tests"""
+import atexit
 import datetime
+import fcntl
+import http.server
 import io
 import json
 import os
+import re
+import shutil
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp()
-os.environ["AGENT_QUOTA_CACHE"] = os.path.join(TMP, "cache")
-os.environ["XDG_CONFIG_HOME"] = os.path.join(TMP, "config")
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
+# A home of its own: no settings file, CLI or session log of whoever runs this is ever touched.
+os.environ.update(HOME=os.path.join(TMP, "home"), XDG_CONFIG_HOME=os.path.join(TMP, "config"), AGENT_QUOTA_CACHE=os.path.join(TMP, "cache"), no_proxy="*")
+os.makedirs(os.environ["HOME"])
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from agent_quota import cli, hosts, layout, mcp, paint, setup, sources, speeds, store  # noqa: E402
 
+for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COLUMNS", "AGENT_QUOTA_THEME", *(n for _, names, _ in sources.API.values() for n in names)):
+    os.environ.pop(variable, None)
+BIN = os.path.join(TMP, "bin")  # the only CLIs the tests can find are the ones they put here
+os.makedirs(BIN)
+sources.path = lambda: BIN
+look_up = socket.getaddrinfo
+
+
+def nobody_outside(host, *args, **more):
+    """A test that would ask a vendor for real fails instead."""
+    if host not in ("127.0.0.1", "localhost"):
+        raise AssertionError(f"a test wanted to ask {host}")
+    return look_up(host, *args, **more)
+
+
+socket.getaddrinfo = nobody_outside
+
+
+
+def forget():
+    """What one process may remember between two draws."""
+    for remembered in (cli.processes, paint.ghostty, paint.system):
+        remembered.forget()
+
+
 NOW = time.time()
-speeds.logs = lambda plan_, folder: []  # never the real ones of whoever runs this
+speeds.logs = lambda plan_, folder: []
 
 
 def flat(line):
@@ -48,15 +84,30 @@ SESSION = {"plan": "claude", "model": "Opus 5.6", "effort": "high", "context": 4
 
 
 class Layout(unittest.TestCase):
-    def test_always_fits(self):
+    def fits(self, height):
         for count in range(0, 13):
             for room in range(20, 221, 7):
                 for logos in (True, False):
-                    for height in (1, 2, 3, 4, 6):
-                        out = layout.lines(*layout.footer(SESSION, MANY[:count], room, height, logos, NOW))
-                        self.assertLessEqual(len(out), height)
-                        for line in out:
-                            self.assertLessEqual(layout.width(line), room, (count, room, logos, height, flat(line)))
+                    out = layout.lines(*layout.footer(SESSION, MANY[:count], room, height, logos, NOW))
+                    self.assertLessEqual(len(out), height)
+                    for line in out:
+                        self.assertLessEqual(layout.width(line), room, (count, room, logos, height, flat(line)))
+
+    # one test per height, so that they can run next to each other
+    def test_always_fits_1(self):
+        self.fits(1)
+
+    def test_always_fits_2(self):
+        self.fits(2)
+
+    def test_always_fits_3(self):
+        self.fits(3)
+
+    def test_always_fits_4(self):
+        self.fits(4)
+
+    def test_always_fits_6(self):
+        self.fits(6)
 
     def test_running_out_is_never_folded_before_calm(self):
         for room in range(40, 200, 5):
@@ -188,6 +239,7 @@ class Layout(unittest.TestCase):
 
     def test_theme_is_never_a_wrong_guess(self):
         def pick(env, system="light", ghostty="", theme="auto"):
+            forget()
             def run(cmd, **_):
                 if cmd[-1] == "+show-config":
                     if not ghostty:
@@ -213,6 +265,8 @@ class Layout(unittest.TestCase):
                         "30 1 ?? /opt/codex"))
 
         def seen(ps):
+            forget()
+
             def run(cmd, **_):
                 return mock.Mock(stdout=ps if cmd[0] == "ps" else "background = #1e1e2e\n" if cmd[-1] == "+show-config" else "")
             with mock.patch.dict(os.environ, {"TERM_PROGRAM": "Kaku", "COLORFGBG": "0;15"}), mock.patch.object(paint.subprocess, "run", run), \
@@ -228,6 +282,75 @@ class Layout(unittest.TestCase):
         tree = paint.tree(first, columns, hidden, "mid", lambda c, i: c)
         self.assertLessEqual(paint.nodes(tree), 256)
         self.assertLess(len(json.dumps(tree)), 65536)
+
+
+    def test_amber_from_80_and_red_from_95(self):
+        self.assertEqual([layout.level(u) for u in (79, 80, 94, 95, 100)], ["ok", "warn", "warn", "low", "low"])
+
+    def test_codex_draws_all_day_without_asking_the_system_each_time(self):
+        asked = []
+
+        def run(cmd, **more):
+            asked.append(cmd[0])
+            return mock.Mock(stdout="10 1 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty\n11 10 ttys001 codex\n" if cmd[0] == "ps" else "background = #1e1e2e\n")
+        forget()
+        with mock.patch.object(subprocess, "run", run), mock.patch.object(cli, "width_of", lambda tty: 100), mock.patch.object(time, "monotonic") as clock:
+            for clock.return_value in range(100, 109):
+                mcp.footer({"thread": {"model": "gpt-6.2-sol"}})
+            first = list(asked)
+            clock.return_value = 200
+            mcp.footer({"thread": {"model": "gpt-6.2-sol"}})
+        self.assertEqual(first.count("ps"), 1)
+        self.assertEqual(asked.count("ps"), 2)  # a window opened since then is seen
+
+    def test_claude_code_gets_no_line_it_would_cut(self):
+        """It keeps four columns at the end for itself."""
+        d = {"model": {"display_name": "Opus 5.6"}, "effort": {"level": "high"}, "workspace": {"current_dir": "/a/shop"}}
+        for columns in range(50, 140):
+            with mock.patch.object(hosts, "plans", lambda config, host: MANY[:3]), mock.patch.object(cli, "wake"), mock.patch.dict(os.environ, {"COLUMNS": str(columns)}), \
+                    mock.patch("sys.stdin", io.StringIO(json.dumps(d))), mock.patch("sys.stdout", io.StringIO()) as out:
+                cli.render("claude")
+            for line in re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue()).split("\n"):
+                self.assertLessEqual(layout.cells(line), columns - 4, line)
+
+    def test_codex_gets_a_tree_it_takes(self):
+        full = plan(w("5h", 81, 2), w("7d", 82, 70), w("mo", 83, 300), w("Fable", 84, 80), at=int(NOW) - 7200, model="A model", effort="high", speed=40)
+        many = [(p, full) for p, _ in MANY]
+        with mock.patch.object(hosts, "plans", lambda config, host: many), mock.patch.object(cli, "screen", lambda p=None: 400), \
+                mock.patch.object(store, "config", lambda: {**store.DEFAULTS, "rows": 9}), mock.patch.dict(hosts.ROWS, {"codex": 9}):
+            size = lambda: paint.nodes(mcp.footer({"thread": {"model": "gpt-6.2-sol"}}))
+            self.assertLessEqual(size(), 256)
+            with mock.patch.object(mcp, "NODES", 10 ** 6):
+                self.assertGreater(size(), 256)  # or this test says nothing
+
+    def test_every_draw_has_the_numbers_read_again(self):
+        ask = {"uri": mcp.URI, "_meta": {}}
+        for broken in (False, True):
+            draw = mock.Mock(side_effect=OSError("no")) if broken else mock.DEFAULT
+            with mock.patch.object(cli, "wake") as wake, mock.patch.object(cli, "draw", draw if broken else cli.draw), \
+                    mock.patch("sys.stdin", io.StringIO("{}")), mock.patch("sys.stdout", io.StringIO()):
+                cli.run(["render", "--host", "claude"])
+                self.assertEqual(wake.call_count, 1, "render")
+                try:
+                    mcp.answer("resources/read", ask)
+                except OSError:
+                    self.assertTrue(broken)
+                self.assertEqual(wake.call_count, 2, "mcp")
+
+    def test_an_old_reading_says_which_day(self):
+        at = lambda day, hour, minute=0: time.mktime((2027, 1, day, hour, minute, 0, 0, 0, -1))
+        self.assertEqual([layout.since(at(2, 7, 30), at(2, 9)), layout.since(at(1, 9, 30), at(2, 9)), layout.since(at(1, 22), at(2, 8))], ["@07:30", "@01-01", "@01-01"])
+
+    def test_one_window_older_than_the_rest_goes_alone(self):
+        for days, left in ((6, ["5h", "Fable"]), (8, ["5h"])):
+            store.save("claude", plan(w("5h", 34), {**w("Fable", 14), "at": int(NOW) - days * 86400}))
+            self.assertEqual([x["label"] for x in dict(hosts.plans({**store.DEFAULTS, "models": False}, "codex"))["claude"]["windows"]], left)
+        os.remove(os.path.join(store.CACHE, "plans", "claude.json"))
+
+    def test_a_new_session_has_used_nothing_yet(self):
+        new = {"context_window": {"current_usage": {"input_tokens": 0}, "displayed_context_limit": 200000}}
+        self.assertEqual(hosts.plain("qoder", new)["context"], 0)
+        self.assertIsNone(hosts.plain("qoder", {"context_window": {"displayed_context_limit": 200000}})["context"])
 
 
 class Speeds(unittest.TestCase):
@@ -483,7 +606,12 @@ class Sources(unittest.TestCase):
             raise ValueError(f"Invalid API key: {k} / sk-sp-other123")
         with mock.patch.dict(sources.API, {"glm": (call, ("GLM_API_KEY",), "")}), mock.patch.object(sources, "find", lambda n: None), \
                 mock.patch.dict(os.environ, {"GLM_API_KEY": "abc.def"}, clear=True):
-            self.assertEqual(sources.refresh(store.DEFAULTS, force=True), {"glm": "ValueError: Invalid API key: … / …"})
+            self.assertEqual(sources.refresh(store.DEFAULTS, force=True), {"glm": "Invalid API key: … / …"})
+            os.environ["GLM_API_KEY"] = "abc.def\r"  # from an .env file with Windows line ends
+            self.assertEqual(sources.key("glm"), "abc.def")
+            self.assertEqual(sources.refresh(store.DEFAULTS, force=True), {"glm": "Invalid API key: … / …"})
+            os.environ["GLM_API_KEY"] = " \r\n"
+            self.assertEqual((sources.key("glm"), sources.hidden("no key")), (None, "no key"))
 
     def test_what_is_on_this_machine_is_found(self):
         with mock.patch.object(sources, "find", lambda n: n in ("arkcli", "bl", "gh")), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "k"}, clear=True):
@@ -500,6 +628,11 @@ class Sources(unittest.TestCase):
                                                         "openrouter": {"resources": {"credits": {"kind": "balance", "unit": "usd", "available": 3.1}}}}})
         self.assertEqual(self.pairs(got["cursor"]["windows"]), [("mo", 44)])
         self.assertEqual(got["openrouter"]["balance"]["amount"], 3.1)
+
+    def test_kimi_and_moonshot_are_two_plans(self):
+        row = lambda name, used: {"provider": name, "usage": {"primary": {"usedPercent": used, "windowMinutes": 300}}}
+        got = sources.codexbar_readings([row("moonshot", 7), row("kimi", 8)])
+        self.assertEqual({k: self.pairs(v["windows"]) for k, v in got.items()}, {"moonshot": [("5h", 7)], "kimi": [("5h", 8)]})
 
     def test_nothing_private_is_stored(self):
         store.save("codex", {"windows": [w("5h", 1)]})
@@ -619,10 +752,13 @@ class Hosts(unittest.TestCase):
 
     def test_a_typo_in_the_config_is_ignored(self):
         path = os.path.join(TMP, "typo.json")
-        store.write(path, {"rows": "four", "hide": "agy", "order": ["codex"], "logos": True, "nonsense": 1})
+        store.write(path, {"rows": "four", "hide": "agy", "order": ["codex"], "logos": True, "nonsense": 1, "claude_accounts": {"work": None, "home": "~/.claude"},
+                           "commands": {"a": {"command": "x", "every": "5m"}, "b": {"command": 3}, "c": "x", "d": {"command": "x", "every": 60}, "e": {"command": "x", "every": "60"}}})
         with mock.patch.object(store, "CONFIG", path):
             config = store.config()
         self.assertEqual((config["rows"], config["hide"], config["order"], config["logos"]), (5, [], ["codex"], True))
+        self.assertEqual((config["claude_accounts"], list(config["commands"])), ({"home": "~/.claude"}, ["d", "e"]))
+        self.assertEqual(config["commands"]["e"], config["commands"]["d"])
 
     def test_second_account_without_config_is_kept_apart(self):
         store.save("claude", {"windows": [w("7d", 1)]})
@@ -645,11 +781,313 @@ class Hosts(unittest.TestCase):
         self.assertEqual(json.loads(got[2]["result"]["contents"][0]["text"])["type"], "col")
         self.assertIn("error", got[3])
 
+    def test_an_old_reading_says_which_day_and_then_goes(self):
+        for days, shown in ((0.1, "%H:%M"), (3, "%m-%d"), (8, None)):
+            at = NOW - days * 86400
+            store.save("glm", plan(w("5h", 60), w("7d", 9), at=int(at)))
+            found = [p for p in hosts.plans(store.DEFAULTS, "claude") if p[0] == "glm"]
+            text = " ".join(map(flat, layout.lines(*layout.footer(SESSION, found, 120, now=NOW))))
+            if shown:
+                self.assertIn(" @" + time.strftime(shown, time.localtime(int(at))), text)
+            else:
+                self.assertEqual(found, [])
+        os.remove(os.path.join(store.CACHE, "plans", "glm.json"))
+
+    def test_a_field_of_another_kind_costs_that_field_only(self):
+        """Every field of what a CLI sends, in turn, as something it never was."""
+        common = {"session_id": "s", "transcript_path": "/nope", "model": {"id": "m", "display_name": "M"}, "effort": {"level": "high"}, "terminal_width": 100,
+                  "workspace": {"current_dir": "/a/shop", "project_dir": "/a", "branch": "main"}, "vcs": {"branch": "main"},
+                  "context_window": {"used_percentage": 4, "current_usage": {"input": 3}, "displayed_context_limit": 9}, "cost": {"total_lines_added": 3, "total_lines_removed": 1}}
+        sent = {"claude": {**common, "rate_limits": {"five_hour": {"used_percentage": 3, "resets_at": NOW + 9}}},
+                "agy": {**common, "quota": {"gemini-5h": {"remaining_fraction": .5, "reset_time": "2027-06-08T00:00:00Z"}}}, "grok": common,
+                "codex": {"thread": {"id": "t", "model": "m", "workspace": {"cwd": "/a"}, "usage": {"context": {"used_percentage": 3}}},
+                          "account": {"rate_limits": [{"limit_id": "codex", "primary": {"used_percent": 3, "window_minutes": 300, "resets_at": NOW + 9}}]}}}
+
+        def spoilt(d):
+            for k in d if isinstance(d, dict) else range(len(d)):
+                for other in (None, "x", 3, [3], {"x": 3}, True):
+                    yield {**d, k: other} if isinstance(d, dict) else [*d[:k], other, *d[k + 1:]]
+                if isinstance(d[k], (dict, list)):
+                    for inner in spoilt(d[k]):
+                        yield {**d, k: inner} if isinstance(d, dict) else [*d[:k], inner, *d[k + 1:]]
+        for host, d in sent.items():
+            for bad in spoilt(d):
+                first, columns, hidden, theme = cli.draw(host, bad, 100)
+                self.assertTrue(paint.ansi(layout.lines(first, columns, hidden), theme), (host, bad))
+
+    def test_a_footer_that_fails_says_so(self):
+        with mock.patch.object(layout, "footer", side_effect=TypeError("x")), mock.patch.object(cli, "wake"), \
+                mock.patch("sys.stdin", io.StringIO("{}")), mock.patch("sys.stdout", io.StringIO()) as out:
+            cli.render("claude")
+        self.assertRegex(out.getvalue(), r"^agent-quota: TypeError at \w+\.py:\d+$")
+
+    def test_no_escape_codes_from_names(self):
+        folder = "/a/sh\x1b]0;PWNED\x07op\nx"
+        s = hosts.plain("claude", {"model": {"display_name": "M\x1b[41m"}, "workspace": {"current_dir": folder}, "vcs": {"branch": "b\x1b[2J\x9b"}})
+        self.assertEqual((s["model"], s["dir"], s["branch"]), ("M[41m", "/a/sh]0;PWNEDopx", "b[2J"))
+
+    def test_what_is_hidden_stays_out(self):
+        for name in ("glm", "kimi"):
+            store.save(name, plan(w("5h", 60)))
+        self.assertEqual([p for p, _ in hosts.plans({**store.DEFAULTS, "hide": ["glm"]}, "codex") if p in ("glm", "kimi")], ["kimi"])
+        for name in ("glm", "kimi"):
+            os.remove(os.path.join(store.CACHE, "plans", name + ".json"))
+
     def test_command_line_survives_junk(self):
+        os.makedirs(store.CACHE, exist_ok=True)
+        open(os.path.join(store.CACHE, "looked"), "w").close()  # just looked: it starts no CLI
         for junk in ("", "[]", "{", '{"model": 3}'):
             p = subprocess.run([os.path.join(ROOT, "bin", "agent-quota"), "render", "--host", "claude"], input=junk, capture_output=True, text=True,
                                env={**os.environ, "COLUMNS": "100", "PATH": "/usr/bin:/bin"})
             self.assertEqual((p.returncode, p.stderr), (0, ""), junk)
+
+
+class Refresh(unittest.TestCase):
+    """Reading, with small scripts in the place of the CLIs and a server of our own in the place of a vendor."""
+
+    def setUp(self):
+        for folder in (BIN, store.CACHE):
+            shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder)
+        self.assertEqual(sources.keys(), {}, "a key another test left")
+
+    def cli(self, name, script):
+        with open(os.path.join(BIN, name), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n" + script)
+        os.chmod(f.name, 0o755)
+
+    def says(self, name, answer):
+        self.cli(name, f"cat <<'END'\n{json.dumps(answer)}\nEND\n".replace("cat", "/bin/cat"))
+
+    def test_agy_leaves_no_log(self):
+        logs = os.path.join(TMP, "agy-logs")
+        os.makedirs(logs, exist_ok=True)
+        self.cli("agy", f"""log="{logs}/$$.log"; [ "$1" = --log-file ] && log=$2 && shift 2
+echo started > "$log"; [ "$*" = "usage --json" ] || exit 2
+echo '{{"command": {{"data": {{"groups": [{{"buckets": [{{"id": "gemini-5h", "remaining_fraction": 0.7}}]}}]}}}}}}'\n""")
+        for _ in range(3):
+            self.assertEqual(sources.agy()["agy"]["windows"][0]["used"], 30)
+        self.assertEqual(os.listdir(logs), [])
+        self.assertEqual(os.listdir(store.CACHE), [])  # it has the account's email in it
+
+    def test_each_claude_account_is_asked_in_its_own_folder(self):
+        self.cli("claude", """used=10; [ -n "$CLAUDE_CONFIG_DIR" ] && used=70
+echo "{\\"result\\": \\"Current session: $used% used\\"}"\n""")
+        work = os.path.join(TMP, "claude-work")
+        config = {**store.DEFAULTS, "claude_accounts": {"home": "~/.claude", "work": work}}
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": work}):  # the one we are called from must not win
+            self.assertEqual(set(sources.refresh(config).values()), {None})
+        self.assertEqual({k: r["windows"][0]["used"] for k, r in store.readings().items()}, {"claude@home": 10, "claude@work": 70})
+
+    def test_a_tool_fills_in_but_never_replaces_the_vendor(self):
+        self.says("grok", {"status": "ok", "plan": "Pro", "period": "weekly", "usedPercent": 42.5, "resetsAt": "2027-06-08T00:00:00Z"})
+        self.says("codexbar", [{"provider": "grok", "usage": {"primary": {"usedPercent": 1, "windowMinutes": 10080}}},
+                               {"provider": "windsurf", "usage": {"primary": {"usedPercent": 5, "windowMinutes": 1440}}}])
+        sources.refresh(store.DEFAULTS)
+        self.assertEqual({k: r["windows"][0]["used"] for k, r in store.readings().items()}, {"grok": 42, "windsurf": 5})
+
+    def test_only_what_is_due_is_read_and_only_once_at_a_time(self):
+        self.cli("agy", f"echo x >> {TMP}/asked; echo nothing")
+        asked = lambda: os.path.exists(f"{TMP}/asked") and os.remove(f"{TMP}/asked") is None
+        self.assertTrue(sources.due(store.DEFAULTS))
+        self.assertFalse(sources.due(store.DEFAULTS))  # looked a moment ago
+        sources.refresh(store.DEFAULTS)
+        self.assertTrue(asked())
+        sources.refresh(store.DEFAULTS)
+        self.assertFalse(asked())
+        sources.refresh(store.DEFAULTS, force=True)
+        self.assertTrue(asked())
+        tried = os.path.join(store.CACHE, "tried-agy")
+        os.utime(tried, (time.time() - 61,) * 2)
+        sources.refresh(store.DEFAULTS)
+        self.assertFalse(asked())  # nobody is using it: every five minutes will do
+        busy = mock.patch.object(speeds, "running", lambda plan, folder=None: {"model": "m"})
+        busy.start()
+        self.addCleanup(busy.stop)
+        os.utime(tried, (time.time() - 61,) * 2)
+        with open(os.path.join(store.CACHE, "lock"), "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            sources.refresh(store.DEFAULTS)
+            self.assertFalse(asked())
+        sources.refresh(store.DEFAULTS)
+        self.assertTrue(asked())
+
+    def test_a_failure_keeps_the_last_reading(self):
+        store.save("agy", plan(w("5h", 28), at=int(NOW) - 100))
+        before = store.readings()
+        self.cli("agy", "echo 'please run login first'; exit 1")
+        self.assertEqual(sources.refresh(store.DEFAULTS), {"agy": "no numbers from agy; signed in? (agy)"})
+        self.assertEqual(store.readings(), before)
+
+    def test_a_cli_that_hangs_is_stopped_with_its_helpers(self):
+        self.cli("slow", f"/bin/sleep 30 & echo $! > {TMP}/helper; wait")
+        for wait in (1, 5, 20):  # a busy computer may not have started it within a second
+            with self.assertRaises(subprocess.TimeoutExpired):
+                sources.run([os.path.join(BIN, "slow")], wait=wait)
+            if os.path.exists(f"{TMP}/helper") and os.path.getsize(f"{TMP}/helper"):
+                break
+        with open(f"{TMP}/helper") as f:
+            helper = int(f.read())
+        for _ in range(50):  # until whoever takes in orphans has noticed
+            if "Z" in (subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True).stdout or "Z"):
+                return
+            time.sleep(.1)
+        self.fail("the helper is still running")
+
+    def test_a_key_is_not_carried_along_a_redirect(self):
+        seen = []
+
+        class Site(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.server.server_port, self.headers["Authorization"]))
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_port}/")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        elsewhere, site = (http.server.HTTPServer(("127.0.0.1", 0), Site) for _ in range(2))
+        for server in (elsewhere, site):
+            threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        with self.assertRaises(sources.Refused):
+            sources.get(f"http://127.0.0.1:{site.server_port}/", sources.bearer("secret"))
+        self.assertEqual(seen, [(site.server_port, "Bearer secret")])
+
+    def test_a_key_goes_to_its_own_vendor_only(self):
+        own = {"glm": "open.bigmodel.cn api.z.ai", "kimi": "api.kimi.com api.kimi.ai", "deepseek": "api.deepseek.com", "minimax": "api.minimax.cn api.minimax.io",
+               "mimo": "token-plan-cn.xiaomimimo.com token-plan-sgp.xiaomimimo.com token-plan-ams.xiaomimimo.com", "moonshot": "api.moonshot.cn api.moonshot.ai",
+               "openrouter": "openrouter.ai", "qwen": "bailian.console.aliyun.com modelstudio.console.alibabacloud.com",
+               "cursor": "cursor.com", "qoder": "qoder.com", "qoder-cn": "qoder.com.cn"}
+        for name, (call, _, page) in sources.API.items():
+            asked = []
+
+            def get(url, headers, body=None):
+                self.assertTrue(url.startswith("https://"), url)
+                asked.append(url.split("/")[2])
+                raise sources.Refused("no")
+            with mock.patch.object(sources, "get", get), self.assertRaises(sources.Refused):
+                call("WorkosCursorSessionToken=x" if name == "cursor" else "x=y" if name in sources.COOKIES else "k")
+            self.assertEqual(asked, own[name].split(), name)
+
+    def test_an_international_key_is_found(self):
+        def get(url, headers, body=None):
+            if "minimax.cn" in url:
+                return {"base_resp": {"status_code": 1016, "status_msg": "invalid api key"}}  # with status 200
+            if "token-plan-cn" in url:
+                raise sources.Refused("key or login refused (401)")
+            if "minimax.io" in url:
+                return {"model_remains": [{"model_name": "general", "current_interval_used_percent": 12}]}
+            return {"quota": {"used_credits": 1, "total_credits": 4}}
+        with mock.patch.object(sources, "get", get):
+            self.assertEqual([sources.minimax("k")["windows"][0]["used"], sources.mimo("k")["windows"][0]["used"]], [12, 25])
+        asked = []
+
+        def far(url, headers, body=None):
+            asked.append(url.split("/")[2])
+            if len(asked) == 1:
+                raise urllib.error.URLError("no route")
+            return get(url, headers)
+        with mock.patch.object(sources, "get", far):  # the first site cannot be reached, the key is of the second
+            self.assertEqual(sources.minimax("k")["windows"][0]["used"], 12)
+        for answer in (urllib.error.URLError("no route"), urllib.error.HTTPError("u", 500, "down", {}, None)):
+            with mock.patch.object(sources, "get", side_effect=answer) as got, self.assertRaises(type(answer)):
+                sources.kimi("k")
+            self.assertEqual(got.call_count, 1 if hasattr(answer, "code") else 2)
+        with mock.patch.object(sources, "get", side_effect=[{"code": 500, "msg": "no coding plan"}, {"code": 401, "msg": "token expired"}]) as got:
+            with self.assertRaisesRegex(ValueError, "no coding plan"):  # its own site has said why
+                sources.glm("k")
+        self.assertEqual(got.call_count, 1)
+        ours = {"data": {"limits": [{"type": "TOKENS_LIMIT", "unit": 3, "percentage": 12}]}}
+        for code in (401, 1000):  # a key it does not know: 1000 when it looks like one of its own
+            with mock.patch.object(sources, "get", side_effect=[{"code": code, "msg": "no"}, ours]):
+                self.assertEqual(sources.glm("k")["windows"][0]["used"], 12)
+        with self.assertRaisesRegex(ValueError, "maintenance"):
+            sources.glm_windows({"code": 500, "msg": "maintenance", "success": False})
+        with self.assertRaisesRegex(sources.Refused, "expired"):
+            sources.glm_windows({"code": 401, "msg": "token expired or incorrect", "success": False})
+
+
+class Commands(unittest.TestCase):
+    """What someone sees who types these by hand."""
+
+    def typed(self, *args, find=lambda name: None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err), mock.patch.object(sources, "find", find), \
+                mock.patch.object(setup, "font", return_value=("/nope", "/nope")):
+            status = cli.run(list(args))
+        return status or 0, out.getvalue(), err.getvalue()
+
+    def test_what_makes_no_sense_fails_and_says_what_would(self):
+        for args, hint in ((["bogus"], "help"), (["add"], "glm"), (["add", "nosuch"], "glm"), (["add", "claude"], "signed in"),
+                           (["add", "copilot"], "gh"), (["remove"], "Which plan"), (["remove", "nosuch"], "no key saved"), (["setup", "clude"], "claude")):
+            status, out, err = self.typed(*args)
+            self.assertEqual((status, out), (2, ""), args)
+            self.assertIn(hint, err, args)
+
+    def test_a_cli_that_is_not_here_is_named(self):
+        self.assertIn("codex is not on this machine", self.typed("setup", "codex")[1])
+
+    def test_help_and_version(self):
+        self.assertIn("agent-quota setup", self.typed("help")[1])
+        self.assertRegex(self.typed("--version")[1], r"^\d+\.\d+\.\d+\n$")
+
+    def test_asking_for_help_does_nothing_else(self):
+        for name in ("setup", "uninstall", "add"):
+            with mock.patch.object(setup, name) as done:
+                self.assertIn("agent-quota setup", self.typed(name, "--help")[1])
+            done.assert_not_called()
+
+    def test_refresh_says_what_is_wrong_with_the_config(self):
+        os.makedirs(os.path.dirname(store.CONFIG), exist_ok=True)
+        self.addCleanup(os.remove, store.CONFIG)
+        for text, said in (('{"hide": ["agy"],}', ["line 1"]), ('[]', ["{...}"]), ('{"rows": 3, "theme": {"kitty": "dark"}}', []),
+                           ('{"hide": "agy", "theme": "drak", "colour": 1, "commands": {"a": 3}}', ['"hide" should', '"theme" is one of auto, dark', '"colour": no such', '"a" cannot'])):
+            with open(store.CONFIG, "w") as f:
+                f.write(text)
+            with mock.patch.object(sources, "refresh", return_value={}):
+                lines = [l for l in self.typed("refresh")[1].splitlines() if l.startswith("!")]
+            self.assertEqual(len(lines), len(said), lines)
+            for line, part in zip(lines, said):
+                self.assertIn(part, line)
+
+    def test_refresh_dates_what_it_could_not_read(self):
+        store.save("agy", plan(w("5h", 28), at=int(NOW) - 3 * 86400))
+        with mock.patch.object(sources, "refresh", return_value={"agy": "offline"}):
+            out = self.typed("refresh")[1]
+        self.assertRegex(out, r"! agy +offline\n(.*\n)*  agy +5h 28%  @\d\d-\d\d\n")
+
+    def test_render_typed_by_hand_does_not_wait(self):
+        with mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: True)):
+            status, out, err = self.typed("render")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("demo", err)
+
+    def test_a_forgotten_key_takes_its_reading_along(self):
+        store.write(sources.KEYS, {"glm": "k", "kimi": "k2"})
+        self.addCleanup(os.remove, sources.KEYS)
+        store.save("glm", plan(w("5h", 12)))
+        self.assertEqual(self.typed("remove", "glm"), (0, "✓ glm: key forgotten\n", ""))
+        self.assertEqual(sources.keys(), {"kimi": "k2"})
+        self.assertNotIn("glm", store.readings())
+
+    def test_a_cli_that_is_not_signed_in_says_how_to(self):
+        for name, call, hint in (("gh", sources.copilot, "gh auth login"), ("arkcli", sources.doubao, "arkcli auth login"), ("bl", sources.qwen, "bl auth login"), ("claude", sources.claude, "/login")):
+            with mock.patch.object(sources, "find", lambda n: "/usr/bin/" + n), mock.patch.object(sources, "run", return_value=""):
+                with self.assertRaises(ValueError) as e:
+                    call()
+            self.assertIn(f"no numbers from {name}; signed in? (", sources.said(e.exception))
+            self.assertIn(hint, sources.said(e.exception))
+
+    def test_an_error_is_short(self):
+        self.assertEqual(sources.said(subprocess.TimeoutExpired(["claude", "-p", "/usage"], 25)), "no answer in 25 seconds")
+        self.assertEqual(sources.said(sources.Refused("key refused")), "key refused")
+        key = "0123456789abcdef0123456789abcdef.ABCDEFGHIJKLMNOP"  # repeated right where the text is cut
+        self.assertNotIn("0123", sources.said(ValueError("x" * 180 + key), key))
+        with mock.patch.dict(sources.API, {"glm": (mock.Mock(side_effect=ValueError("x" * 180 + key)), ("GLM_API_KEY",), "page")}), mock.patch.object(setup, "secret", return_value=key):
+            self.assertNotIn("0123", "".join(map(str, self.typed("add", "glm"))))
+        self.assertEqual(sources.said(KeyError("quota")), "KeyError: 'quota'")
 
 
 class Setup(unittest.TestCase):
@@ -669,6 +1107,30 @@ class Setup(unittest.TestCase):
         with self.assertRaises(ValueError):
             setup.codex_text('[tui]\nstatus_line_provider = { server = "x", tool = "y" }\n')
 
+    def test_setup_does_not_wait_where_nobody_can_answer(self):
+        home = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(home, ".claude"))
+        path = os.path.join(home, ".claude", "settings.json")
+        with open(path, "w") as f:
+            f.write("{}")
+        with open(os.path.join(home, "claude"), "w") as f:  # enough for it to be found
+            f.write("#!/bin/sh\n")
+        os.chmod(f.name, 0o755)
+        env = {"HOME": home, "PATH": home + ":/usr/bin:/bin", "AGENT_QUOTA_CACHE": os.path.join(home, "c"), "XDG_CONFIG_HOME": os.path.join(home, "x")}
+        run = lambda *args: subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "agent-quota"), "setup", *args], env=env, text=True,
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with run() as p:  # its input stays open and says nothing, as an agent's shell does
+            try:
+                self.assertEqual(p.wait(20), 0)
+            finally:
+                p.kill()
+            out = p.stdout.read()
+        self.assertEqual(setup.load(path), "{}")
+        self.assertRegex(out, r"To add without being asked: \S+ setup claude\n")
+        with run("claude") as p:
+            self.assertEqual(p.wait(20), 0)
+        self.assertIn("statusLine", setup.load(path))
+
     def test_settings_added_next_to_ours_stay_where_they_are(self):
         text = setup.codex_text('[other]\na = 1\n').replace("[mcp_servers.agent-quota]", 'theme = "x"\n\n[mcp_servers.agent-quota]') + '\n[mcp_servers.agent-quota.tools.statusline]\napproval_mode = "auto"\n\n[last]\nb = 2\n'
         path = os.path.join(TMP, "config.toml")
@@ -679,7 +1141,8 @@ class Setup(unittest.TestCase):
         self.assertFalse(setup.restore(path, {"where": None}))
 
     def test_toml_we_cannot_add_to_is_left_alone(self):
-        for text in ('tui = { theme = "a" }\n', 'tui.theme = "a"\n', '[mcp_servers.agent-quota]\ncommand = "mine"\n', '  [tui]\n  status_line_provider = { server = "x", tool = "y" }\n'):
+        for text in ('[ tui ]\nstatus_line_provider = { server = "x", tool = "y" }\n', '["tui"]\nstatus_line_provider = { server = "x", tool = "y" }\n',
+                     '[mcp_servers."agent-quota"]\ncommand = "mine"\n', '[mcp_servers]\nagent-quota = { command = "mine" }\n', 'tui = { theme = "a" }\n', 'tui.theme = "a"\n', '[mcp_servers.agent-quota]\ncommand = "mine"\n', '  [tui]\n  status_line_provider = { server = "x", tool = "y" }\n'):
             with self.assertRaises(ValueError):
                 setup.codex_text(text)
 
@@ -717,6 +1180,94 @@ class Setup(unittest.TestCase):
             s = hosts.plain("claude", {"workspace": {"current_dir": here, "project_dir": "/a/shop"}, "model": "X"})
             first = layout.footer({**s, "branch": ""}, MANY[:2], 120, 4, now=NOW)[0]
             self.assertTrue("".join(t for t, _ in first).strip() == shown.strip(), first)
+
+    def test_a_file_we_change_is_copied_and_keeps_its_ways(self):
+        folder = tempfile.mkdtemp(dir=TMP)
+        real, link = os.path.join(folder, "real.json"), os.path.join(folder, "settings.json")
+        with open(real, "w") as f:
+            f.write("before")
+        os.chmod(real, 0o640)
+        os.symlink(real, link)
+        setup.put(link, "after")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual((setup.load(real), stat.S_IMODE(os.stat(real).st_mode)), ("after", 0o640))
+        kept = os.path.join(os.path.dirname(store.CONFIG), "backup")
+        copies = [os.path.join(kept, f) for f in os.listdir(kept) if store.safe(os.path.realpath(real).strip("/")) in f]
+        self.assertEqual([(setup.load(c), stat.S_IMODE(os.stat(c).st_mode)) for c in copies], [("before", 0o600)])
+
+    def test_kimi_and_grok_toml_go_in_and_out(self):
+        for write, header, other in ((setup.kimi_text, "status_line", "theme"), (setup.grok_text, "ui.status_line", "ui")):
+            for text in ("", "a = 1\n", f"[{other}]\ncompact = true\n\n[zz]\nb = 2\n"):
+                new = write(text)
+                self.assertIn(f"[{header}]\n", new)
+                self.assertEqual(write(new), new)
+                self.assertEqual(setup.toml_out(new).strip(), text.strip())
+            for taken in (f'[{header}]\ncommand = "mine"\n', f'[ {header} ]\ncommand = "mine"\n'):
+                with self.assertRaises(ValueError):
+                    write(taken)
+        for taken in ('[ui]\nstatus_line = { type = "builtin" }\n', '[ui]\nstatus_line.type = "builtin"\n', 'ui.status_line.type = "builtin"\n'):
+            with self.assertRaises(ValueError):
+                setup.grok_text(taken)
+
+    def test_grok_keeps_how_often_it_asks(self):
+        text = "[ui.status_line]\nrefresh_interval = 5\n"
+        new = setup.grok_text(text)
+        self.assertEqual((new.count("refresh_interval"), new.count("render --host grok")), (1, 1))
+        self.assertEqual(setup.toml_out(new), text)
+        self.assertIn("refresh_interval = 10", setup.grok_text(""))
+
+    def test_an_old_codex_is_left_as_it_is(self):
+        path = os.path.join(TMP, "old-codex", "config.toml")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("[tui]\nnotify = true\n")
+        with mock.patch.dict(os.environ, {"CODEX_HOME": os.path.dirname(path)}), mock.patch.object(sources, "find", lambda n: n if n == "codex" else None), \
+                mock.patch.object(sources, "run", return_value="codex-cli 0.177.0"), mock.patch("sys.stdout", io.StringIO()) as out, mock.patch.object(setup, "font", return_value=("/nope", "/nope")):
+            setup.setup(["codex"])
+        self.assertEqual(setup.load(path), "[tui]\nnotify = true\n")
+        self.assertIn("0.177.0 cannot show it yet", out.getvalue())
+
+    def test_an_old_codex_is_told_apart(self):
+        for said, old in (("codex-cli 0.177.1", "0.177.1"), ("codex-cli 0.178.0", None), ("codex-cli 0.180.0-alpha.5.1", None), ("codex-cli 1.2.0", None), ("who knows", None)):
+            with mock.patch.object(sources, "find", lambda n: n), mock.patch.object(sources, "run", return_value=said):
+                self.assertEqual(setup.too_old("codex"), old)
+
+    def test_a_footer_without_a_record_is_taken_out_too(self):
+        claude, codex = os.path.join(TMP, "lost", "settings.json"), os.path.join(TMP, "lost", "config.toml")
+        os.makedirs(os.path.dirname(claude))
+        store.write(claude, {"theme": "dark"})
+        with open(codex, "w") as f:
+            f.write("[tui]\nnotify = true\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.dirname(claude), "CODEX_HOME": os.path.dirname(codex)}), \
+                mock.patch.object(sources, "find", lambda n: n if n in ("claude", "codex") else None), mock.patch.object(setup, "too_old", lambda id: None), \
+                mock.patch("sys.stdout", io.StringIO()) as out, mock.patch.object(setup, "font", return_value=("/nope", "/nope")):
+            setup.setup(["claude", "codex"])
+            self.assertIn("agent-quota", setup.load(codex))
+            os.remove(setup.UNDO)
+            setup.uninstall([])
+        self.assertEqual(read(claude), {"theme": "dark"})
+        self.assertEqual(setup.load(codex), "[tui]\nnotify = true\n")
+        self.assertIn("not known", out.getvalue())
+
+    def test_uninstall_says_what_it_leaves_behind(self):
+        store.write(sources.KEYS, {"glm": "k"})
+        with mock.patch("sys.stdout", io.StringIO()) as out:
+            setup.uninstall([])
+        self.assertIn(sources.KEYS, out.getvalue())
+        self.assertEqual(sources.keys(), {"glm": "k"})
+        os.remove(sources.KEYS)
+
+    def test_uninstall_has_nothing_to_say_about_files_it_was_never_in(self):
+        theirs = '{\n  // mine\n  "theme": "dark"\n}\n'
+        path = os.path.join(TMP, "theirs.json")
+        with open(path, "w") as f:
+            f.write(theirs)
+        rows = [("qwen", "Qwen Code", path, ("ui", "statusLine"), {"type": "command", "command": "x render --host qwen"})]
+        with mock.patch.object(setup, "hosts", lambda config: rows), mock.patch("sys.stdout", io.StringIO()) as out:
+            setup.uninstall([])
+        self.assertNotIn(path, out.getvalue())
+        with open(path) as f:
+            self.assertEqual(f.read(), theirs)
 
     def test_broken_file_is_left_alone(self):
         with self.assertRaises(ValueError):

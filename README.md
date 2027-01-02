@@ -11,18 +11,27 @@
 
 The first row is the session you are in: how full its context is, folder, branch, changed lines. Under it every agent has a row of its own, the one you are using first, with the same things in the same columns: model and effort, output speed while it works, how much is used and when it comes back. What is on your machine shows up by itself: a signed-in CLI, a key in the environment. What you do not have is not shown.
 
-No dependencies, no background service, no account of ours. Python 3.9 or later, macOS or Linux.
+No dependencies, no account of ours, and it installs no background service; in Codex, Codex itself keeps it running. Python 3.9 or later, macOS or Linux.
 
 ## Install
 
-From a checkout:
+With [uv](https://docs.astral.sh/uv/) (or `pipx install` in the place of `uv tool install`):
+
+```
+uv tool install git+https://github.com/Fadezed/agent-quota
+agent-quota setup
+```
+
+With nothing but git and Python. The footer runs from this folder, so leave it where it is:
 
 ```
 git clone https://github.com/Fadezed/agent-quota && cd agent-quota
 bin/agent-quota setup
 ```
 
-`setup` finds your CLIs, shows which file it wants to change, and asks for each one. Every file is copied before it is touched. `bin/agent-quota uninstall` puts your old footer back.
+`setup` finds your CLIs, shows which file it wants to change, and asks for each one. Every file is copied before it is touched. `agent-quota uninstall` puts your old footer back. From a checkout every command here starts with `bin/`. `agent-quota demo` draws the footer with made-up numbers and changes nothing.
+
+To update: `uv tool upgrade agent-quota`, or `git pull` in the folder. Then run `setup` once more; it changes only what is new.
 
 Nothing changed in Claude Code? If you start it with `--settings some.json` (often hidden in an alias), the `statusLine` in that file wins. Put the same command there.
 
@@ -31,9 +40,9 @@ Nothing changed in Claude Code? If you start it with `--settings some.json` (oft
 | CLI | How | Tried in the real CLI |
 |---|---|---|
 | Claude Code | `statusLine` | yes |
-| Codex | custom status line (MCP); needs a version that has it, tried with 0.180 alpha. Three rows at most | yes |
+| Codex | custom status line (MCP), 0.178 or later. Three rows at most | yes |
 | Antigravity CLI | `statusLine` | yes |
-| Cursor CLI | `statusLine` | not yet |
+| Grok Build (was Cursor CLI) | `[ui.status_line]`; an older `cursor-agent` through `statusLine` | not yet |
 | Copilot CLI, Qoder CLI | `statusLine` | not yet |
 | Qwen Code | `ui.statusLine`, two rows at most | not yet |
 | Kimi Code | `[status_line] command`, one row: session and its own limits | not yet |
@@ -65,17 +74,18 @@ Codex may draw every window from one background process. With several windows op
 | Doubao (Volcengine Coding Plan, Agent Plan) | `arkcli usage plan`, Volcengine's own CLI | `arkcli auth login` | no, sample data |
 | Qwen (Alibaba Token Plan) | `bl`, Alibaba Model Studio's own CLI | `bl auth login --oauth` | no, sample data |
 | Qwen (Alibaba Coding Plan) | quota endpoint of the console; not documented, and some mainland accounts are refused | Coding Plan key (`sk-sp-…`) | no, sample data |
+| Grok Build | `grok usage --json`; needs 2.0 or later | grok signed in | no, sample data |
 | Cursor | the usage endpoint behind cursor.com's dashboard; not documented | login cookie | no, sample data |
 | Qoder (`qoder`, `qoder-cn`) | the endpoint behind Qoder's usage page; not documented | login cookie | no, sample data |
 | Anything [CodexBar](https://github.com/steipete/CodexBar) or [OpenUsage](https://github.com/robinebers/openusage) reads | their CLI, if you happen to have it | nothing more | no, sample data |
 
 "Sample data" means the reader was written from the vendor's docs or from another open-source tool and tested against recorded answers, not against a live account. If yours is wrong, [open an issue](CONTRIBUTING.md): that is how it gets fixed.
 
-`bin/agent-quota add glm` asks for a key without showing it, tries it once, and saves it. A key already in the environment is found by itself.
+`agent-quota add glm` asks for a key without showing it, tries it once, and saves it. A key already in the environment is found by itself.
 
-Cursor and Qoder have no key for this, so `bin/agent-quota add cursor` takes the cookie of your login instead and tells you where to copy it. It is never read from your browser. A cookie is as good as being signed in, and it ends when that login does; skip these two if you would rather not.
+Cursor and Qoder have no key for this, so `agent-quota add cursor` takes the cookie of your login instead and tells you where to copy it. It is never read from your browser. A cookie is as good as being signed in, and it ends when that login does. Their terms do not allow taking data out with a script, and Alibaba allows its Coding Plan key inside coding tools only. Whether a look at your own usage counts is for them to say, so the risk is yours; leave these three out if you would rather not.
 
-`bin/agent-quota refresh` reads everything now and tells you what failed.
+`agent-quota refresh` reads everything now and tells you what failed, and what it cannot use in your settings.
 
 ## What it does with your logins
 
@@ -88,7 +98,7 @@ Cursor and Qoder have no key for this, so `bin/agent-quota add cursor` takes the
 
 ## Reading it
 
-Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@ 11:25`). `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%. `reset ×2 01-07` under Codex: you have two reset cards, and the first expires on that day (amber in its last three days). They are only counted, never used. No cards, no row.
+Green below 80%, amber from 80%, red from 95%. A reading older than half an hour turns grey and says when it was taken (`@11:25`, or the day: `@12-30`). After seven days it is left out until it can be read again. `↻` means the window has come back and the new number is not in yet; it does not pretend to be 0%. `reset ×2 01-07` under Codex: you have two reset cards, and the first expires on that day (amber in its last three days). They are only counted, never used. No cards, no row.
 
 Model and effort in another agent's row are what you last used it with, not its default. With several sessions open it is the one that moved last.
 

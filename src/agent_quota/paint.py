@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 
+from . import store
 from .plans import PLANS
 
 THEMES = {
@@ -17,6 +18,7 @@ THEMES = {
 }
 
 
+@store.kept(30)
 def ghostty():
     """Ghostty does not tell programs its background, but answers when asked for its settings."""
     program = os.path.join(os.environ.get("GHOSTTY_BIN_DIR") or "/Applications/Ghostty.app/Contents/MacOS", "ghostty")
@@ -34,6 +36,7 @@ def ghostty():
     return "light" if r * 299 + g * 587 + b * 114 > 128000 else "dark"
 
 
+@store.kept(30)
 def system():
     if sys.platform != "darwin":
         return None

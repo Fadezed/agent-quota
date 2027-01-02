@@ -9,11 +9,13 @@ import hashlib
 import json
 import os
 import re
+import time
 
 from . import sources, speeds, store
 
-NAMES = ("claude", "codex", "agy", "cursor", "copilot", "qoder", "qwen", "kimi")
-ROWS = {"kimi": 1, "qwen": 2, "codex": 3}  # how many lines the CLI shows at most
+NAMES = ("claude", "codex", "agy", "grok", "cursor", "copilot", "qoder", "qwen", "kimi")
+GONE = 7 * 86400  # a plan nobody could read for this long is not in use here any more
+ROWS = {"kimi": 1, "qwen": 2, "codex": 3, "grok": 5}  # how many lines the CLI shows at most
 
 
 def dig(d, *names):
@@ -58,22 +60,30 @@ def split(model, effort=""):
     return model, effort
 
 
+def text(*values):
+    """The first of them that is words, on one line: names of folders and branches may hold anything, escape codes too."""
+    return next((re.sub(r"[\x00-\x1f\x7f-\x9f]", "", v) for v in values if v and isinstance(v, str)), "")
+
+
+def number(*values):
+    return next((v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)), None)
+
+
 def plain(host, d):
-    """The fields nearly every CLI copied from Claude Code."""
+    """The fields nearly every CLI copied from Claude Code. One that is not what we know costs that field, not the footer."""
     model = d.get("model")
-    folder = dig(d, "workspace", "current_dir") or d.get("cwd") or ""
-    effort = dig(d, "effort", "level") or dig(d, "model", "effort") or dig(d, "model", "reasoning_level") or dig(d, "model", "param_summary")
-    name = (model.get("display_name") or model.get("id") or "") if isinstance(model, dict) else str(model or "")
-    name, effort = split(str(name), str(effort or ""))
-    used = dig(d, "context_window", "used_percentage")
-    if used is None and dig(d, "context_window", "current_usage") and dig(d, "context_window", "displayed_context_limit"):
-        now = d["context_window"]["current_usage"]
-        now = sum(v for v in now.values() if isinstance(v, (int, float))) if isinstance(now, dict) else now
-        used = now / d["context_window"]["displayed_context_limit"] * 100
-    return {"plan": host, "model": name, "effort": effort, "context": used, "dir": folder, "project": dig(d, "workspace", "project_dir") or "",
-            "branch": dig(d, "vcs", "branch") or dig(d, "git", "branch") or branch(folder),
-            "added": dig(d, "cost", "total_lines_added") or dig(d, "metrics", "files", "total_lines_added"),
-            "removed": dig(d, "cost", "total_lines_removed") or dig(d, "metrics", "files", "total_lines_removed")}
+    folder = text(dig(d, "workspace", "current_dir"), d.get("cwd"))
+    effort = text(dig(d, "effort", "level"), dig(d, "model", "effort"), dig(d, "model", "reasoning_level"), dig(d, "model", "param_summary"))
+    name, effort = split(text(dig(model, "display_name"), dig(model, "id"), model), effort)
+    used = number(dig(d, "context_window", "used_percentage"))
+    if used is None:
+        now, limit = dig(d, "context_window", "current_usage"), number(dig(d, "context_window", "displayed_context_limit"))
+        now = sum(v for v in now.values() if isinstance(v, (int, float))) if isinstance(now, dict) else number(now)
+        used = now / limit * 100 if now is not None and limit else None
+    return {"plan": host, "model": name, "effort": effort, "context": used, "dir": folder, "project": text(dig(d, "workspace", "project_dir")),
+            "branch": text(dig(d, "vcs", "branch"), dig(d, "git", "branch"), dig(d, "workspace", "branch")) or text(branch(folder)),
+            "added": number(dig(d, "cost", "total_lines_added"), dig(d, "metrics", "files", "total_lines_added")),
+            "removed": number(dig(d, "cost", "total_lines_removed"), dig(d, "metrics", "files", "total_lines_removed"))}
 
 
 def limits(host, d):
@@ -97,11 +107,11 @@ def limits(host, d):
 def read(host, d, config):
     """→ session; saves the limits that came with it for the other CLIs to show."""
     if host == "codex":
-        t = d.get("thread") or {}
-        d = {**d, "model": t.get("model"), "cwd": dig(t, "workspace", "cwd"), "context_window": dig(t, "usage", "context")}
+        t = d.get("thread")
+        d = {**d, "model": dig(t, "model"), "cwd": dig(t, "workspace", "cwd"), "context_window": dig(t, "usage", "context")}
     s = plain(host, d)
     plan = host
-    log = d.get("transcript_path") if host != "codex" else speeds.thread(dig(d, "thread", "id"))
+    log = text(d.get("transcript_path")) if host != "codex" else speeds.thread(text(dig(d, "thread", "id")))
     s["speed"] = speeds.of(host, log).get("speed") if log and "speed" in config["session"] else None
     if host == "claude":
         label, folder = account(config)
@@ -189,7 +199,6 @@ def live(plan, windows, session):
 
 def merge(plan, windows, session):
     """An idle session keeps sending the numbers of its last reply. They are as old as the first time we saw them."""
-    import time
     before, now = store.readings().get(plan) or {}, int(time.time())
     seen = seen_file(plan, session)
     try:
@@ -213,17 +222,18 @@ def merge(plan, windows, session):
 
 def plans(config, host):
     """Every reading worth a place, in the order of the config, with one Claude account."""
-    all_ = store.readings()
+    all_, now = store.readings(), time.time()
     if host == "claude":
         mine, folder = account(config)
     else:  # elsewhere: the account Claude Code last ran with
         mine, folder = next(iter(store.claude_accounts({"claude_accounts": {}}).items()))
         if mine not in config["claude_accounts"] and config["claude_accounts"]:
             mine, folder = next(iter(config["claude_accounts"].items()))
-    all_ = {k: v for k, v in all_.items() if k.split("@")[0] != "claude" or k == store.claude_plan(mine)}
-    order = config["order"] or ["claude", "codex", "agy", "cursor", "copilot"]
+    all_ = {k: {**v, "windows": [w for w in v.get("windows") or [] if now - w.get("at", v["at"]) < GONE]}  # a single one can be older than the rest
+            for k, v in all_.items() if k.split("@")[0] != "claude" or k == store.claude_plan(mine)}
+    order = config["order"] or ["claude", "codex", "agy", "grok", "cursor", "copilot"]
     rank = lambda p: order.index(p.split("@")[0]) if p.split("@")[0] in order else len(order)
-    keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance"))
+    keep = [(p, r) for p, r in all_.items() if p.split("@")[0] not in config["hide"] and (r.get("windows") or r.get("balance")) and now - r["at"] < GONE
             # every GitHub login has the free plan, used or not; a paid one counts by the month
             and not (p == "copilot" and host != p and not any(w["used"] or w["label"] == "mo" for w in r.get("windows") or []))]
     known = store.models() if config["models"] else {}
@@ -231,14 +241,14 @@ def plans(config, host):
         name = p.split("@")[0]
         if name == host:  # its own model and speed are the session's
             continue
-        now = speeds.running(name, folder) if config["models"] or "speed" in config["session"] else {}
+        busy = speeds.running(name, folder) if config["models"] or "speed" in config["session"] else {}
         if config["models"]:
             model, effort = known.get(p) or configured(name, folder)
-            if now.get("model"):  # it is working right now, maybe without a footer
-                same = spoken(now["model"]) == spoken(model)
-                model, effort = now["model"], now["effort"] or (effort if same else "")
+            if busy.get("model"):  # it is working right now, maybe without a footer
+                same = spoken(busy["model"]) == spoken(model)
+                model, effort = busy["model"], busy["effort"] or (effort if same else "")
                 if known.get(p) != (model, effort) and not (same and known.get(p, ("", ""))[1] == effort):
                     note(p, model, effort)
             r = {**r, "model": spoken(model), "effort": effort}
-        keep[i] = p, {**r, "speed": now.get("speed") if "speed" in config["session"] else None}
+        keep[i] = p, {**r, "speed": busy.get("speed") if "speed" in config["session"] else None}
     return sorted(keep, key=lambda x: (rank(x[0]), x[0]))

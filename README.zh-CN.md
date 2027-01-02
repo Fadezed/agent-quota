@@ -13,16 +13,27 @@
 
 电脑上有什么就显示什么：登录过的命令行工具、环境变量里的密钥，都会自己找到；没有的不显示。
 
-没有依赖，没有常驻程序，不用注册账号。需要 Python 3.9 以上，macOS 或 Linux。
+没有依赖，不用注册账号，也不装后台服务；在 Codex 里由 Codex 启动和管着。需要 Python 3.9 以上，macOS 或 Linux。
 
 ## 安装
+
+有 [uv](https://docs.astral.sh/uv/) 的话（用 pipx 就把 `uv tool install` 换成 `pipx install`）：
+
+```
+uv tool install git+https://github.com/Fadezed/agent-quota
+agent-quota setup
+```
+
+只有 git 和 Python 也行。底栏直接运行这个文件夹里的程序，装好后别挪它：
 
 ```
 git clone https://github.com/Fadezed/agent-quota && cd agent-quota
 bin/agent-quota setup
 ```
 
-`setup` 会找出你装了哪些工具，告诉你要改哪个文件，一个一个问过再改，改之前都会备份。`bin/agent-quota uninstall` 恢复成原来的样子。
+`setup` 会找出你装了哪些工具，告诉你要改哪个文件，一个一个问过再改，改之前都会备份。`agent-quota uninstall` 把底栏恢复成原来的样子。用第二种装法时，下面的命令前面都要加 `bin/`。想先看看效果，运行 `agent-quota demo`，用假数字画一遍，什么都不改。
+
+升级：`uv tool upgrade agent-quota`，或者在文件夹里 `git pull`，然后再跑一次 `setup`，它只改有变化的地方。Codex 可能用一个后台进程画所有窗口（开着好几个窗口时，按最窄的那个画）：升级后退出 Codex，再停掉这个进程（`codex app-server`），新版才生效。
 
 Claude Code 装完没变化？如果你启动时带了 `--settings 某个.json`（常藏在 alias 里），以那个文件里的 `statusLine` 为准，把同样的命令写进去就行。
 
@@ -30,8 +41,8 @@ Claude Code 装完没变化？如果你启动时带了 `--settings 某个.json`�
 
 | 工具 | 真机试过 |
 |---|---|
-| Claude Code、Codex（需要支持自定义状态栏的版本，试的是 0.180 alpha，最多三行）、Antigravity CLI | 试过 |
-| Cursor CLI、Copilot CLI、Qoder CLI、Qwen Code（最多两行）、Kimi Code（一行） | 还没有 |
+| Claude Code、Codex（0.178 以上，最多三行）、Antigravity CLI | 试过 |
+| Grok Build（原来的 Cursor CLI）、Copilot CLI、Qoder CLI、Qwen Code（最多两行）、Kimi Code（一行） | 还没有 |
 
 <div align="center">
   <picture>
@@ -45,19 +56,21 @@ Claude Code 装完没变化？如果你启动时带了 `--settings 某个.json`�
 | 套餐 | 怎么读 | 你要做什么 | 真账号试过 |
 |---|---|---|---|
 | Claude、Codex、Antigravity | 各家自己的命令行工具 | 登录过就行 | 试过 |
-| Copilot | `gh` | `gh` 登录过就行 | 试过（免费版） |
+| Copilot | `gh`，用的是 GitHub 没公开说明的接口 | `gh` 登录过就行 | 试过（免费版） |
 | 豆包（火山方舟 Coding Plan、Agent Plan） | 火山官方的 `arkcli` | `arkcli auth login` | 没有 |
 | 通义千问（百炼 Token Plan） | 百炼官方的 `bl` | `bl auth login --oauth` | 没有 |
-| 通义千问（百炼 Coding Plan） | 控制台接口，部分国内账号会被拒绝 | 填 `sk-sp-` 开头的密钥 | 没有 |
-| 智谱 GLM、Kimi、MiniMax、小米 MiMo、DeepSeek、Moonshot、OpenRouter | 各家的接口 | 填密钥 | 没有 |
-| Cursor、Qoder（国际版 `qoder`，国内版 `qoder-cn`） | 官网用量页背后的接口 | 粘贴登录 cookie | 没有 |
+| 通义千问（百炼 Coding Plan） | 控制台接口，没公开说明，部分国内账号会被拒绝 | 填 `sk-sp-` 开头的密钥 | 没有 |
+| MiniMax、小米 MiMo、DeepSeek、Moonshot、OpenRouter | 官方接口 | 填密钥 | 没有 |
+| 智谱 GLM、Kimi Code | 各家的接口，没公开说明 | 填密钥 | 没有 |
+| Grok Build | `grok usage --json`，需要 2.0 以上 | 登录过就行 | 没有 |
+| Cursor、Qoder（国际版 `qoder`，国内版 `qoder-cn`） | 官网用量页背后的接口，没公开说明 | 粘贴登录 cookie | 没有 |
 | [CodexBar](https://github.com/steipete/CodexBar)、[OpenUsage](https://github.com/robinebers/openusage) 能读的 | 碰巧装了就一起显示 | 不用做什么 | 没有 |
 
 “没有”是指按官方文档或别的开源项目写的，用录好的数据测过，手上没有账号实测。不对的话[提个 issue](CONTRIBUTING.md)，我来修。
 
-`bin/agent-quota add glm` 填密钥，输入时不显示，当场试一次再保存。`bin/agent-quota refresh` 立刻全部读一遍，并说明哪家没读到。
+`agent-quota add glm` 填密钥，输入时不显示，当场试一次再保存。`agent-quota refresh` 立刻全部读一遍，说明哪家没读到、设置里哪一项写得不对。
 
-Cursor 和 Qoder 没有能查用量的密钥，只能用登录 cookie，命令会告诉你去哪里复制。程序不会自己去读浏览器。cookie 等于你的登录状态，不放心就别填这两家。
+Cursor 和 Qoder 没有能查用量的密钥，只能用登录 cookie，命令会告诉你去哪里复制。程序不会自己去读浏览器。cookie 等于你的登录状态。这两家的条款不允许用脚本取数据，百炼 Coding Plan 的密钥也只许在编程工具里用。查自己的用量算不算，由它们说了算，风险要自己担，不放心就别填这三样。
 
 ## 你的登录信息
 
@@ -69,7 +82,7 @@ Cursor 和 Qoder 没有能查用量的密钥，只能用登录 cookie，命令�
 
 ## 怎么看
 
-80% 以下绿色，80% 起黄色，95% 起红色。超过半小时没更新的数字变灰，并标出是几点的（`@ 11:25`）。`↻` 表示额度已经恢复，新数字还没取到。Codex 下面的 `reset ×2 01-07` 表示有两张重置卡，最早的一张那天到期，最后三天变黄；只数张数，不会替你用掉，没有卡就不显示。
+80% 以下绿色，80% 起黄色，95% 起红色。超过半小时没更新的数字变灰，并标出是几点的（`@11:25`），隔天的标日期（`@12-30`）；超过七天就不再显示，读到新的再出现。`↻` 表示额度已经恢复，新数字还没取到。Codex 下面的 `reset ×2 01-07` 表示有两张重置卡，最早的一张那天到期，最后三天变黄；只数张数，不会替你用掉，没有卡就不显示。
 
 其他几家那一行里的模型和档位，是你上次用它时的，不是默认设置；同时开着几个会话，以最近有动静的那个为准。不想看就把设置里的 `models` 改成 `false`。
 

@@ -2,7 +2,7 @@
 
 ## A plan is missing or wrong
 
-Run `bin/agent-quota refresh` and open an issue with its output, the plan you pay for, and what the vendor's own page says. **Never paste a key, a cookie or a token.**
+Run `agent-quota refresh` (`bin/agent-quota refresh` in a checkout) and open an issue with its output, the plan you pay for, and what the vendor's own page says. **Never paste a key, a cookie or a token.**
 
 Most readers here were written without an account to try them on, so what helps most is the shape of the answer: the field names, with your numbers changed and names, emails and ids taken out.
 

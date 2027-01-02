@@ -35,10 +35,10 @@ PLANS = {
 # What other tools call the same plan.
 ALIASES = {
     "antigravity": "agy", "gemini": "agy", "openai": "codex", "chatgpt": "codex", "anthropic": "claude",
-    "zai": "glm", "z.ai": "glm", "zhipu": "glm", "bigmodel": "glm", "moonshot": "kimi",
+    "zai": "glm", "z.ai": "glm", "zhipu": "glm", "bigmodel": "glm",
     "alibaba": "qwen", "alibaba-coding-plan": "qwen", "alibaba-token-plan": "qwen", "qwencloud": "qwen", "qwen-cloud": "qwen",
     "volcengine": "doubao", "github-copilot": "copilot", "githubcopilot": "copilot", "xai": "grok",
-    "grok-build": "cursor", "volcano": "doubao", "ark": "doubao", "bailian": "qwen",
+    "grok-build": "grok", "volcano": "doubao", "ark": "doubao", "bailian": "qwen",
 }
 
 

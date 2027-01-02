@@ -10,6 +10,7 @@ layout serves ANSI hosts and Codex's UI tree.
 When there are more agents than rows, or no room for that, each plan becomes a block of stacked windows (grid).
 Agents never move because of usage: people remember where each one is.
 """
+import functools
 import re
 import time
 import unicodedata
@@ -24,6 +25,7 @@ WARN, LOW = 80, 95
 WIDEST = 125     # the first row does not run far past the others, however wide the screen is
 
 
+@functools.lru_cache(4096)  # the same few words are measured thousands of times per footer
 def cells(text):
     n = 0
     for c in text:
@@ -90,6 +92,12 @@ def stamp(at, style, now, used):
     return f"{day} {clock}" if style.dates == "full" else day
 
 
+def since(at, now):
+    """When an old reading was taken: the time alone means today."""
+    at, now = time.localtime(at), time.localtime(now)
+    return "@" + time.strftime("%H:%M" if at[:3] == now[:3] else "%m-%d", at)
+
+
 def tag(plan, logos):
     """Logo (drawn two wide), or a short name."""
     plan = plan.split("@")[0]
@@ -118,7 +126,7 @@ def rows(plan, reading, style, logos, now, only=None, lead=0, lead_plan=None):
         role = "dim" if old else "bad" if b["amount"] <= 0 else "money"
         out.append(name + [(f"{sign}{b['amount']:.2f}", role)])
         if old:
-            out[0].append((" @" + time.strftime("%H:%M", time.localtime(at)), "warn"))
+            out[0].append((" " + since(at, now), "warn"))
         return out
     room = max([2] + [cells(w["label"]) if i == 0 else cells(w["label"]) - lead for i, w in enumerate(windows)])
     stamps = [stamp(w.get("reset"), style, now, w["used"]) for w in windows]
@@ -143,7 +151,7 @@ def rows(plan, reading, style, logos, now, only=None, lead=0, lead_plan=None):
             if stamps[i]:
                 line.append((" " + stamps[i], "text" if used >= LOW and not old else "sub"))
         if old and (i == 0 or taken != windows[i - 1].get("at", reading["at"])):
-            line.append((" @" + time.strftime("%H:%M", time.localtime(taken)), "warn"))
+            line.append((" " + since(taken, now), "warn"))
         out.append(line)
     return out
 
@@ -444,7 +452,7 @@ def record(plan, reading, style, logos, now, session=None, names=True, extra=Tru
             cells_[4] = ([(" " * (leads[2] - 5), "")] if slim.size and leads[2] > 5 else []) + line
     late = sorted({at(w) for w in brief + long + shown if now - at(w) >= STALE} | ({reading["at"]} if reading.get("balance") and now - reading["at"] >= STALE else set()))
     if late:
-        tail += ([(" ", "")] if tail else []) + [("@" + time.strftime("%H:%M", time.localtime(late[0])), "warn")]
+        tail += ([(" ", "")] if tail else []) + [(since(late[0], now), "warn")]
     return cells_ + [tail]
 
 

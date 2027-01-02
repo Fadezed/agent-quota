@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from . import __version__, store
+from . import __version__, speeds, store
 from .plans import known
 
 WAIT = 25
@@ -43,6 +43,14 @@ def run(cmd, wait=WAIT, env=None, shell=False):
         os.killpg(p.pid, signal.SIGKILL)  # the whole group: CLIs start helpers of their own
         p.communicate()
         raise
+
+
+def ask(cmd, sign_in, **more):
+    """Run a vendor's CLI and read its JSON. One that prints something else is mostly not signed in."""
+    try:
+        return json.loads(run(cmd, **more))
+    except ValueError:
+        raise ValueError(f"no numbers from {os.path.basename(cmd[0])}; signed in? ({sign_in})") from None
 
 
 # ---------- small helpers
@@ -101,25 +109,30 @@ def keys():
 
 
 def key(plan):
-    """A key saved with `agent-quota add`, or one already in the environment."""
-    if keys().get(plan):
-        return keys()[plan]
-    for name in API[plan][1]:
-        if os.environ.get(name):
-            return os.environ[name]
+    """A key saved with `agent-quota add`, or one already in the environment. Without the line end an .env file from Windows leaves on it."""
+    for k in (keys().get(plan), *map(os.environ.get, API[plan][1])):
+        if str(k or "").strip():
+            return str(k).strip()
     return None
 
 
-def hidden(text):
-    """An error, fit to be shown and pasted into an issue: vendors sometimes repeat the key they refuse."""
-    for k in [*keys().values(), *(os.environ.get(n) for _, names, _ in API.values() for n in names)]:
-        if k:
-            text = text.replace(str(k), "…")
+def hidden(text, *typed):
+    """An error, fit to be shown and pasted into an issue: vendors sometimes repeat the key they refuse. Cut only once no key is left: half a key would not be found."""
+    for k in [*typed, *keys().values(), *(os.environ.get(n) for _, names, _ in API.values() for n in names)]:
+        if str(k or "").strip():
+            text = text.replace(str(k).strip(), "…")
     return re.sub(r"\b(sk-|eyJ)[\w.-]{6,}", "…", text)[:200]
 
 
 class Refused(Exception):
     """The vendor does not accept this key or cookie."""
+
+
+def said(e, *typed):
+    """An error in words: what we raise ourselves needs no class name in front."""
+    if isinstance(e, subprocess.TimeoutExpired):  # its own text is the whole command
+        return f"no answer in {round(e.timeout)} seconds"
+    return hidden(str(e) if type(e) in (ValueError, Refused) else f"{type(e).__name__}: {e}", *typed)
 
 
 def get(url, headers, body=None):
@@ -164,9 +177,9 @@ def claude(plan="claude", folder=None):
     """`claude -p /usage` prints the plan limits without calling a model."""
     default = not folder or os.path.realpath(os.path.expanduser(folder)) == os.path.realpath(os.path.expanduser("~/.claude"))
     env = {"CLAUDE_CONFIG_DIR": "" if default else os.path.expanduser(folder)}  # "": the CLI that called us may have one of its own
-    out = run([find("claude"), "-p", "/usage", "--output-format", "json", "--no-session-persistence",
-               "--setting-sources", "", "--strict-mcp-config"], env=env)
-    return {plan: {"windows": claude_windows(json.loads(out)["result"])}}
+    out = ask([find("claude"), "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+               "--setting-sources", "", "--strict-mcp-config"], "claude, then /login", env=env)
+    return {plan: {"windows": claude_windows(out["result"])}}
 
 
 def claude_windows(text, now=None):
@@ -177,7 +190,7 @@ def claude_windows(text, now=None):
         label = "5h" if name == "session" else "7d" if inside[1].lower() == "all models" else inside[1].split()[0]
         out.append(window(label, used, claude_reset(at, zone, now) if at else None))
     if not out:
-        raise ValueError("no limits in /usage")
+        raise ValueError("no plan limits from claude; offline, or not signed in with a subscription? (claude, then /login)")
     return out
 
 
@@ -231,6 +244,8 @@ def codex():
                 send({"method": "initialized"})
                 send({"id": 2, "method": "account/rateLimits/read"})
             elif m.get("id") == 2:
+                if "result" not in m:
+                    raise ValueError(f"{(m.get('error') or {}).get('message') or 'no numbers from codex'}; signed in? (codex login)")
                 return {"codex": {"windows": codex_windows(m["result"]["rateLimits"]), "cards": codex_cards(m["result"])}}
         raise ValueError("codex did not answer")
     finally:
@@ -261,8 +276,8 @@ def codex_windows(limits):
 
 
 def agy():
-    """`agy usage --json`, documented by Google for scripts."""
-    out = json.loads(run([find("agy"), "usage", "--json"]))
+    """`agy usage --json`, documented by Google for scripts. It starts a new log on every run, never removes one, and writes the account's email into it: no log for ours."""
+    out = ask([find("agy"), "--log-file", os.devnull, "usage", "--json"], "agy")
     buckets = {b["id"]: b for g in out["command"]["data"]["groups"] for b in g["buckets"]}
     return {"agy": {"windows": agy_windows(buckets)}}
 
@@ -285,7 +300,7 @@ def agy_windows(buckets):
 
 def copilot():
     """GitHub's own endpoint behind the Copilot menu, asked through your `gh` login. Not a documented API."""
-    d = json.loads(run([find("gh"), "api", "copilot_internal/user"]))
+    d = ask([find("gh"), "api", "copilot_internal/user"], "gh auth login")
     reset = d.get("quota_reset_date_utc") or d.get("quota_reset_date") or d.get("limited_user_reset_date")
     out = []
     for name, label in (("premium_interactions", "mo"), ("chat", "chat"), ("completions", "code")):
@@ -300,9 +315,20 @@ def copilot():
     return {"copilot": {"windows": out}}
 
 
+def grok():
+    """`grok usage --json` of Grok Build, which was the Cursor CLI until December 2026. Version 1 has the option but no numbers."""
+    return {"grok": {"windows": grok_windows(ask([find("grok"), "usage", "--json"], "grok login; older than 2: grok update --channel unified"))}}
+
+
+def grok_windows(d):
+    if d.get("status") != "ok" or d.get("usedPercent") is None:
+        raise ValueError(f"no plan usage from grok (status: {d.get('status')})")
+    return [window({"daily": "1d", "weekly": "7d", "monthly": "mo"}.get(d.get("period"), "mo"), d["usedPercent"], d.get("resetsAt"))]
+
+
 def doubao():
     """`arkcli usage plan`, Volcengine's own CLI: Coding Plan and Agent Plan, yours or your team's."""
-    return {"doubao": {"windows": doubao_windows(json.loads(run([find("arkcli"), "usage", "plan", "--format", "json"], env={"ARKCLI_NO_UPDATE_NOTIFIER": "1"})))}}
+    return {"doubao": {"windows": doubao_windows(ask([find("arkcli"), "usage", "plan", "--format", "json"], "arkcli auth login", env={"ARKCLI_NO_UPDATE_NOTIFIER": "1"}))}}
 
 
 def doubao_windows(d):
@@ -324,9 +350,9 @@ def qwen():
     error = None
     for region, site in (("cn-beijing", "domestic"), ("ap-southeast-1", "international")):
         try:
-            return {"qwen": {"windows": qwen_windows(json.loads(run([
+            return {"qwen": {"windows": qwen_windows(ask([
                 find("bl"), "console", "call", "--api", "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage", "--data", "{}",
-                "--console-region", region, "--console-site", site, "--output", "json"])))}}
+                "--console-region", region, "--console-site", site, "--output", "json"], "bl auth login --oauth"))}}
         except (ValueError, subprocess.TimeoutExpired) as e:
             error = error or e
     raise error
@@ -350,23 +376,29 @@ def deepseek(k):
     return {"balance": money(d["total_balance"], d["currency"])}
 
 
-def moonshot(k):
-    """Pay-as-you-go keys of the Kimi platform. China and international keys are separate: try both."""
-    for host, currency in (("api.moonshot.cn", "CNY"), ("api.moonshot.ai", "USD")):
+def regions(read, *hosts):
+    """A key works on its own site only, the Chinese or an international one: ask until one knows it. One that cannot be reached from here may not be the one."""
+    away = None
+    for host in hosts:
         try:
-            return {"balance": money(get(f"https://{host}/v1/users/me/balance", bearer(k))["data"]["available_balance"], currency)}
+            return read(host)
         except Refused:
             pass
-    raise Refused("key refused by both regions")
+        except OSError as e:
+            if hasattr(e, "code"):  # it did answer
+                raise
+            away = away or e
+    raise away or Refused("key refused by every region")
+
+
+def moonshot(k):
+    """Pay-as-you-go keys of the Kimi platform."""
+    return {"balance": regions(lambda host: money(get(f"https://{host}/v1/users/me/balance", bearer(k))["data"]["available_balance"],
+                                                  "CNY" if host.endswith(".cn") else "USD"), "api.moonshot.cn", "api.moonshot.ai")}
 
 
 def kimi(k):
-    for host in ("api.kimi.com", "api.kimi.ai"):
-        try:
-            return {"windows": kimi_windows(get(f"https://{host}/coding/v1/usages", bearer(k)))}
-        except Refused:
-            pass
-    raise Refused("key refused by both regions")
+    return {"windows": regions(lambda host: kimi_windows(get(f"https://{host}/coding/v1/usages", bearer(k))), "api.kimi.com", "api.kimi.ai")}
 
 
 def kimi_windows(d):
@@ -394,18 +426,15 @@ def kimi_windows(d):
 
 
 def glm(k):
-    error = None
-    for host in ("open.bigmodel.cn", "api.z.ai"):
-        try:
-            return {"windows": glm_windows(get(f"https://{host}/api/monitor/usage/quota/limit", {"Authorization": k, "Accept-Language": "en-US,en"}))}
-        except (Refused, ValueError, KeyError) as e:
-            error = e
-    raise error
+    return {"windows": regions(lambda host: glm_windows(get(f"https://{host}/api/monitor/usage/quota/limit", {"Authorization": k, "Accept-Language": "en-US,en"})),
+                               "open.bigmodel.cn", "api.z.ai")}
 
 
 def glm_windows(d):
     """unit 3 = the 5-hour window, unit 6 = the week; TIME_LIMIT is the monthly tool allowance."""
     out = []
+    if not d.get("data"):  # a key it does not know: status 200, and the reason in the answer
+        raise (Refused if d.get("code") in (401, 1000) else ValueError)(d.get("msg") or "no limits")
     for row in d["data"]["limits"]:
         kind = str(row.get("type", "")).upper()
         if row.get("percentage") is None:
@@ -424,14 +453,16 @@ def glm_windows(d):
 
 
 def minimax(k):
-    return {"windows": minimax_windows(get("https://api.minimax.cn/backend/account/token_plan/remains_percent", bearer(k)))}
+    return {"windows": regions(lambda host: minimax_windows(get(f"https://{host}/backend/account/token_plan/remains_percent", bearer(k))),
+                               "api.minimax.cn", "api.minimax.io")}
 
 
 def minimax_windows(d):
     rows = d.get("model_remains") or []
     row = next((r for r in rows if r.get("model_name") == "general"), rows[0] if rows else None)
     if not row:
-        raise ValueError((d.get("base_resp") or {}).get("status_msg") or "no limits")
+        said = d.get("base_resp") or {}  # the status is 200 even for a key it does not know
+        raise (Refused if said.get("status_code") in (1004, 1016) else ValueError)(said.get("status_msg") or "no limits")
     out = []
     for label, name, end in (("5h", "current_interval", "end_time"), ("7d", "current_weekly", "weekly_end_time")):
         if row.get(name + "_used_percent") is not None and row.get(name + "_status") != 3:  # 3 = no limit
@@ -440,7 +471,7 @@ def minimax_windows(d):
 
 
 def mimo(k):
-    d = get("https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan", bearer(k))
+    d = regions(lambda host: get(f"https://token-plan-{host}.xiaomimimo.com/v1/platform/token_plan", bearer(k)), "cn", "sgp", "ams")
     q = d["quota"]
     return {"windows": [window("mo", q["used_credits"] / q["total_credits"] * 100, (d.get("period") or {}).get("end_at"))]}
 
@@ -609,7 +640,7 @@ def command(plan, spec):
 
 # ---------- running them
 
-CLIS = {"claude": claude, "codex": codex, "agy": agy, "copilot": copilot, "doubao": doubao, "qwen": qwen}
+CLIS = {"claude": claude, "codex": codex, "agy": agy, "grok": grok, "copilot": copilot, "doubao": doubao, "qwen": qwen}
 NEEDS = {"copilot": "gh", "doubao": "arkcli", "qwen": "bl"}
 TOOLS = {"codexbar": codexbar, "openusage": openusage}
 EVERY = {"claude": 300, "codex": 60, "agy": 60, "copilot": 600, "codexbar": 600, "openusage": 120}  # seconds; the rest 300
@@ -628,13 +659,14 @@ def jobs(config):
                     plan = store.claude_plan(label)
                     out.append((plan, EVERY[name], lambda p=plan, f=folder: claude(p, f)))
                 continue
-            out.append((name, EVERY.get(name, 300), call))
+            at_rest = name == "agy" and not speeds.running(name)  # its CLI takes four seconds and 250 MB to say that nothing changed
+            out.append((name, 300 if at_rest else EVERY.get(name, 300), call))
     for name, (call, _, _) in API.items():
         if on.get(name, True) and name not in config["hide"] and key(name):
             out.append((name, 300, lambda n=name, c=call: {n: c(key(n))}))
     for name, spec in config["commands"].items():
-        if isinstance(spec, dict) and spec.get("command"):
-            out.append((name, max(30, int(spec.get("every", 300))), lambda n=name, s=spec: command(n, s)))
+        if spec.get("command"):
+            out.append((name, max(30, spec.get("every", 300)), lambda n=name, s=spec: command(n, s)))
     for name, call in TOOLS.items():
         if on.get(name, True) and find(name):
             out.append((name, EVERY[name], call))
@@ -654,11 +686,15 @@ def refresh(config, force=False, only=None):
     """Read what is due. Returns {source: None or the error}. One run at a time, across all windows."""
     import fcntl
     os.makedirs(store.CACHE, exist_ok=True)
-    lock = open(os.path.join(store.CACHE, "lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if force else fcntl.LOCK_NB))
-    except OSError:
-        return {}
+    with open(os.path.join(store.CACHE, "lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if force else fcntl.LOCK_NB))
+        except OSError:
+            return {}
+        return read_due(config, force, only)
+
+
+def read_due(config, force, only):
     todo = [j for j in jobs(config) if (not only or j[0] in only) and (force or store.age("tried-" + store.safe(j[0])) >= j[1])]
     direct = {j[0].split("@")[0] for j in jobs(config)} - set(TOOLS)
     results = {}
@@ -673,7 +709,7 @@ def refresh(config, force=False, only=None):
                         store.save(plan, reading)
             results[name] = None
         except Exception as e:  # signed out, offline, a changed format: the last reading stays
-            results[name] = hidden(f"{type(e).__name__}: {e}")
+            results[name] = said(e)
     for name, _, _ in todo:
         open(os.path.join(store.CACHE, "tried-" + store.safe(name)), "w").close()
     store.sweep("seen", 2 * 86400)

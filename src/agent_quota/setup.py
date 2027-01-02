@@ -3,13 +3,16 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
 from . import sources, store
+from .store import wrong
 
 UNDO = os.path.join(os.path.dirname(store.CONFIG), "undo.json")
 MISSING = {"missing": True}
+PROGRAMS = {"claude": "claude", "codex": "codex", "agy": "agy", "grok": "grok", "cursor": "cursor-agent", "copilot": "copilot", "qoder": "qodercli", "qwen": "qwen", "kimi": "kimi"}
 
 
 def me():
@@ -38,6 +41,7 @@ def hosts(config):
         ("codex", "Codex", os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "config.toml"), None, None),
         ("agy", "Antigravity CLI", home(".gemini", "antigravity-cli", "settings.json"), ("statusLine",),
          {"type": "command", "command": run + "agy", "padding": 0, "enabled": True}),
+        ("grok", "Grok Build", home(".grok", "config.toml"), None, None),
         ("cursor", "Cursor CLI", home(".cursor", "cli-config.json"), ("statusLine",), {"type": "command", "command": run + "cursor", "padding": 0}),
         ("copilot", "Copilot CLI", home(".copilot", "settings.json"), ("statusLine",),
          {"type": "command", "command": run + "copilot", "padding": 0, "refreshInterval": 10}),
@@ -46,8 +50,7 @@ def hosts(config):
          {"type": "command", "command": run + "qwen", "refreshInterval": 10, "respectUserColors": True, "hideContextIndicator": True}),
         ("kimi", "Kimi Code", home(".kimi-code", "tui.toml"), None, None),
     ]
-    program = {"claude": "claude", "codex": "codex", "agy": "agy", "cursor": "cursor-agent", "copilot": "copilot", "qoder": "qodercli", "qwen": "qwen", "kimi": "kimi"}
-    return [h for h in out if sources.find(program[h[0]])]
+    return [h for h in out if sources.find(PROGRAMS[h[0]])]
 
 
 def load(path):
@@ -100,16 +103,26 @@ def json_set(text, where, value):
 BEGIN, END = "# agent-quota: begin", "# agent-quota: end"
 
 
+def spelled(part):
+    """One part of a name as TOML lets you write it: bare or in quotes."""
+    return rf"""(?:{re.escape(part)}|"{re.escape(part)}"|'{re.escape(part)}')"""
+
+
 def head(header):
-    return rf"^[ \t]*\[{re.escape(header)}\][ \t]*(?:#.*)?$\n?"
+    return r"^[ \t]*\[[ \t]*" + r"[ \t]*\.[ \t]*".join(map(spelled, header.split("."))) + r"[ \t]*\][ \t]*(?:#.*)?$\n?"
 
 
 def toml_out(text):
     """Take our lines out, and a table that has nothing left in it. Settings added next to ours stay in their table."""
     text = re.sub(rf"^{BEGIN}\n.*?^{END}(?:\n|\Z)", "", text, flags=re.S | re.M)
-    for header in ("tui", "mcp_servers.agent-quota", "status_line"):
+    for header in ("tui", "mcp_servers.agent-quota", "status_line", "ui.status_line"):
         text = re.sub(head(header) + r"\s*(?=^[ \t]*\[|\Z)", "", text, flags=re.M)
     return text.rstrip("\n") + "\n" if text.strip() else ""
+
+
+def toml_all_out(text):
+    """For good: also what Codex itself noted about us, such as approvals."""
+    return re.sub(r"^[ \t]*\[mcp_servers\.agent-quota\.[^\n]*\n(?s:.*?)(?=^[ \t]*\[|\Z)", "", toml_out(text), flags=re.M)
 
 
 def toml_table(text, header, lines):
@@ -122,12 +135,15 @@ def toml_table(text, header, lines):
     return (above if above.endswith("\n") else above + "\n") + block + text[found.end():]
 
 
-def has(text, header, name):
-    """Is `name` set in [header] already, in any of the ways TOML allows that we know how to look for?"""
-    found = re.search(head(header) + r"(?s:.*?)(?=^[ \t]*\[|\Z)", text, re.M)
-    root = re.split(r"^[ \t]*\[", text, maxsplit=1, flags=re.M)[0]
-    return bool(found and re.search(rf"^[ \t]*{name}\s*=", found[0], re.M)
-                or re.search(rf"^[ \t]*{re.escape(header.split('.')[0])}\s*[.=]", root, re.M))
+def has(text, header, *keys):
+    """Is one of `keys` set in [header] already, in any of the ways TOML allows that we know how to look for?"""
+    def inside(table):
+        found = re.search(head(table) + r"(?s:.*?)(?=^[ \t]*\[|\Z)", text, re.M)
+        return found[0] if found else ""
+    parts, root = header.split("."), re.split(r"^[ \t]*\[", text, maxsplit=1, flags=re.M)[0]
+    return bool(re.search(rf"^[ \t]*(?:{'|'.join(map(spelled, keys))})\s*[.=]", inside(header), re.M)
+                or re.search(rf"^[ \t]*{spelled(parts[0])}\s*[.=]", root, re.M)
+                or len(parts) > 1 and re.search(rf"^[ \t]*{spelled(parts[1])}\s*[.=]", inside(parts[0]), re.M))
 
 
 def checked(before, after):
@@ -148,8 +164,10 @@ def codex_text(text):
     if has(new, "mcp_servers.agent-quota", "command"):
         raise ValueError("there is already an [mcp_servers.agent-quota] we did not write")
     new = toml_table(new, "tui", 'status_line_provider = { server = "agent-quota", tool = "statusline" }')
-    return checked(text, toml_table(new, "mcp_servers.agent-quota", f"command = {json.dumps(me())}\nargs = [\"mcp\"]\n"
-                   'env_vars = ["TERM_PROGRAM", "COLORFGBG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AGENT_QUOTA_CACHE", "AGENT_QUOTA_THEME"]'))
+    # Codex hands on next to nothing of its environment. These are names only; one that is not set is skipped.
+    names = ["TERM_PROGRAM", "COLORFGBG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AGENT_QUOTA_CACHE", "AGENT_QUOTA_THEME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+             *(n for _, names, _ in sources.API.values() for n in names)]
+    return checked(text, toml_table(new, "mcp_servers.agent-quota", f'command = {json.dumps(me())}\nargs = ["mcp"]\nenv_vars = {json.dumps(names)}'))
 
 
 def kimi_text(text):
@@ -159,12 +177,34 @@ def kimi_text(text):
     return checked(text, toml_table(new, "status_line", f"command = {json.dumps(quote(me()) + ' render --host kimi')}"))
 
 
-TOML = {"codex": codex_text, "kimi": kimi_text}
+def grok_text(text):
+    new = toml_out(text)
+    if has(new, "ui.status_line", "type", "command"):
+        raise ValueError("another footer is already set ([ui.status_line])")
+    often = "" if has(new, "ui.status_line", "refresh_interval") else "\nrefresh_interval = 10"
+    return checked(text, toml_table(new, "ui.status_line", f'type = "command"\ncommand = {json.dumps(quote(me()) + " render --host grok")}' + often))
+
+
+TOML = {"codex": codex_text, "kimi": kimi_text, "grok": grok_text}
+
+
+def too_old(id):
+    """→ the version of a CLI that could not show the footer yet, or None. Until 0.178 Codex kept it behind a switch."""
+    if id != "codex":
+        return None
+    try:
+        found = re.search(r"(\d+)\.(\d+)\S*", sources.run([sources.find("codex"), "--version"], wait=10))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found[0] if found and (int(found[1]), int(found[2])) < (0, 178) else None
 
 
 # ---------- commands
 
 def ask(question):
+    if not sys.stdin.isatty():  # run by an agent or a script: nobody will answer, and its input may never end
+        print(question + " nobody here to ask, left alone")
+        return False
     try:
         return input(question + " [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
@@ -189,8 +229,11 @@ def font():
 def setup(args):
     """`setup`, or `setup claude codex` to add just those without asking."""
     config, undo = store.config(), undo_list()
-    found = hosts(config)
+    found, asked = hosts(config), []
     wanted = [a for a in args if not a.startswith("-")]
+    strange = [a for a in wanted if a not in PROGRAMS]
+    if strange:
+        return wrong(f"{', '.join(strange)}: not a CLI we can add the footer to. Those are: {', '.join(PROGRAMS)}")
     print("Found: " + (", ".join(dict.fromkeys(h[1] for h in found)) or "no CLI that can show a footer") + "\n")
     for id, name, path, where, value in found:
         if wanted and id not in wanted:
@@ -207,10 +250,15 @@ def setup(args):
         if new == text or (where and before == value):
             print(f"✓ {name}: already there")
             continue
+        old = too_old(id)
+        if old:
+            print(f"- {name}: {old} cannot show it yet; update {name} to 0.178 or later and run this again")
+            continue
         print(f"{name}  {path}")
         if where and before != MISSING:
             print("    replaces: " + str(before.get("command", before) if isinstance(before, dict) else before)[:120])
         if not wanted and not ask("    add the footer?"):
+            asked.append(id)
             continue
         put(path, new)
         if not ours(before, undo.get(path)):
@@ -218,6 +266,12 @@ def setup(args):
         undo[path]["wrote"] = value and value["command"]
         store.write(UNDO, undo)
         print(f"✓ {name}: added; shows in the next session")
+    for id in wanted:
+        if id not in [h[0] for h in found]:
+            print(f"- {id}: {PROGRAMS[id]} is not on this machine")
+    used = [n for _, names, _ in sources.API.values() for n in names if os.environ.get(n)]
+    if used:
+        print(f"\nKeys in your environment that are read too: {', '.join(used)}\n(to leave a plan out, put it in \"hide\" in {store.CONFIG})")
     here, there = font()
     if there in undo and os.path.exists(there):
         shutil.copyfile(here, there)  # ours already: bring the logos up to date
@@ -227,6 +281,8 @@ def setup(args):
         undo[there] = {"font": True}
         store.write(UNDO, undo)
         print("✓ font installed; restart the terminal to see the logos")
+    if asked and not sys.stdin.isatty():
+        print(f"\nTo add without being asked: {store.me()} setup {' '.join(asked)}")
     print(f"\n{store.me()} refresh shows what can be read; {store.me()} uninstall undoes this.")
 
 
@@ -243,10 +299,7 @@ def restore(path, was):
     if not was["where"]:
         if BEGIN not in text:
             return False
-        new = toml_out(text)
-        if "mcp_servers.agent-quota." in new:  # what Codex noted about us, such as approvals
-            new = re.sub(r"^[ \t]*\[mcp_servers\.agent-quota\.[^\n]*\n(?s:.*?)(?=^[ \t]*\[|\Z)", "", new, flags=re.M)
-        put(path, checked(text, new))
+        put(path, checked(text, toml_all_out(text)))
         return True
     now = json.loads(text)
     for name in was["where"]:
@@ -254,6 +307,24 @@ def restore(path, was):
     if not ours(now, was):  # someone else's footer has moved in since
         return False
     put(path, json_set(text, was["where"], was["before"])[0])
+    return True
+
+
+def unrecorded(text, path, where, value):
+    """Take out a footer that is exactly what setup writes. → False when there is none."""
+    if not where:
+        if BEGIN not in text:
+            return False
+        put(path, checked(text, toml_all_out(text)))
+        return True
+    if "render --host " not in text:  # what another program wrote there may not even be plain JSON, and that is no business of ours
+        return False
+    now = json.loads(text)
+    for part in where:
+        now = now.get(part) if isinstance(now, dict) else None
+    if not ours(now, {"wrote": value["command"]}):
+        return False
+    put(path, json_set(text, where, MISSING)[0])
     return True
 
 
@@ -273,6 +344,21 @@ def uninstall(args):
         print(f"✓ {path}" if done else f"- {path}: not ours any more, left alone")
         del undo[path]
         store.write(UNDO, undo)  # after each one, so a failure further on loses nothing
+    for id, name, path, where, value in hosts(store.config()):  # the same command without a record: the record got lost, or it was put there by hand
+        try:
+            if unrecorded(load(path), path, where, value):
+                print(f"✓ {path}: taken out; what was there before us is not known")
+        except (OSError, ValueError, AttributeError) as e:
+            print(f"! {path}: {e}; remove the footer by hand")
+    backup = os.path.join(os.path.dirname(store.CONFIG), "backup")
+    if os.path.isdir(backup):
+        print(f"\nCopies of the files as they were: {backup}")
+    if sources.keys():
+        if sys.stdin.isatty() and ask(f"Forget the saved keys and cookies too ({', '.join(sources.keys())})?"):
+            os.remove(sources.KEYS)
+            print("✓ forgotten")
+        else:
+            print(f"Your keys and cookies are still in {sources.KEYS}")
 
 
 def secret(prompt):
@@ -298,10 +384,16 @@ def secret(prompt):
     return re.sub(r"\x1b\[20[01]~", "", got.decode("utf-8", "ignore")).strip("\r\n\x04 ")
 
 
+SCRIPTS = "Their terms do not allow taking data out with a script."
+RISKY = {"cursor": SCRIPTS, "qoder": SCRIPTS, "qoder-cn": SCRIPTS, "qwen": "Alibaba allows this key inside coding tools only, and may block one used elsewhere."}
+
+
 def add(args):
     """Ask for a key without showing it, try it once, and keep it in a file only you can read."""
+    if args and args[0] in sources.CLIS and args[0] not in sources.API:
+        return wrong(f"{args[0]} takes no key: it is read through {sources.NEEDS.get(args[0], args[0])}, signed in on this machine")
     if not args or args[0] not in sources.API:
-        return print("Which plan? " + ", ".join(sources.API))
+        return wrong((f"{args[0]}: not a plan that takes a key. " if args else "Which plan? ") + ", ".join(sources.API))
     plan, (call, names, page) = args[0], sources.API[args[0]]
     if plan in sources.COOKIES:
         print(f"{plan} has no keys, so this takes the cookie of your login. Whoever has it is signed in as you; it is kept in\n"
@@ -309,30 +401,38 @@ def add(args):
               f"Open {page}, developer tools, Network, reload, pick a request to {page.split('/')[2]}, copy its Cookie header.")
     else:
         print(f"{plan}: get a key at {page}\nIt is kept in {sources.KEYS} and sent to {plan} only. ({names[0]} in the environment works too.)")
+    if plan in RISKY:
+        print(RISKY[plan] + " Whether a look at your own usage counts is for them to say; the risk is yours.")
     key = secret(("cookie" if plan in sources.COOKIES else "key") + " (not shown): ")
     if not key:
         return
     if not key.isascii() or not key.isprintable():
-        return print("! That does not look like one. Not saved.")
+        return wrong("! That does not look like one. Not saved.")
     try:
         if plan in sources.COOKIES:
             key = sources.cookie(key, sources.SESSION.get(plan))
         reading = call(key)
     except Exception as e:
-        print("! " + sources.hidden(f"{type(e).__name__}: {e}".replace(key, "…")))
-        return print("Not saved.")
+        return wrong("! " + sources.said(e, key) + "\nNot saved.")
     store.write(sources.KEYS, {**sources.keys(), plan: key})
     store.save(plan, reading)
     print("✓ " + ("  ".join(f"{w['label']} {w['used']}%" for w in reading.get("windows") or []) or "{amount} {currency}".format(**reading["balance"])))
 
 
 def remove(args):
-    keys = sources.keys()
+    """Forget a key, and the last reading with it: a plan nobody reads any more would stay in the footer."""
+    if not args:
+        return wrong("Which plan? " + (", ".join(sources.keys()) or "No key is saved."))
+    keys, status = sources.keys(), 0
     for plan in args:
-        if keys.pop(plan, None):
-            print(f"✓ {plan}: key forgotten")
-        try:
-            os.remove(os.path.join(store.CACHE, "plans", store.safe(plan) + ".json"))
-        except OSError:
-            pass
-    store.write(sources.KEYS, keys)
+        reading = os.path.join(store.CACHE, "plans", store.safe(plan) + ".json")
+        had, seen = keys.pop(plan, None), os.path.exists(reading)
+        if had:
+            store.write(sources.KEYS, keys)
+        if seen:
+            os.remove(reading)
+        if had or seen:
+            print(f"✓ {plan}: {'key' if had else 'last reading'} forgotten")
+        else:
+            status = wrong(f"- {plan}: no key saved")
+    return status

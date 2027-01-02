@@ -2,6 +2,8 @@
 import json
 import sys
 
+from . import cli, store
+
 URI = "ui://agent-quota/footer"
 TOOL = {"name": "statusline", "title": "agent-quota", "description": "Draws the footer with how much of every AI coding plan is used.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -10,7 +12,7 @@ NODES = 240  # Codex refuses trees above 256
 
 
 def footer(state):
-    from . import cli, layout, paint
+    from . import layout, paint
     known = cli.screen("codex")
     first, columns, hidden, theme = cli.draw("codex", state, max(20, known - 4) if known else 100, cli.terminals("codex"))
 
@@ -41,7 +43,10 @@ def answer(method, params):
         return {"resourceTemplates": []}
     if method == "resources/read" and params.get("uri") == URI:
         state = (params.get("_meta") or {}).get("com.openai/codex-statusline-state") or {}
-        return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(footer(state), ensure_ascii=False)}]}
+        try:
+            return {"contents": [{"uri": URI, "mimeType": "application/json", "text": json.dumps(footer(state), ensure_ascii=False)}]}
+        finally:
+            cli.wake(store.config())
     raise KeyError(method)
 
 

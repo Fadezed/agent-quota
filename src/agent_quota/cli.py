@@ -5,6 +5,7 @@ import sys
 import time
 
 from . import __version__, hosts, layout, paint, store
+from .store import wrong
 
 HELP = """agent-quota %s
 
@@ -35,6 +36,18 @@ def width_of(tty):
         return None
 
 
+@store.kept(10)
+def processes():
+    """→ {pid: (parent, terminal or "", program)}"""
+    import subprocess
+    try:
+        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,tty=,comm="], capture_output=True, text=True, timeout=2).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    rows = (r.split(None, 3) for r in rows)
+    return {r[0]: (r[1], "" if "?" in r[2] or r[2] == "-" else r[2], r[3]) for r in rows if len(r) == 4}
+
+
 def screen(program=None):
     """Width of the terminal we end up in, even when our own output is a pipe.
 
@@ -42,15 +55,9 @@ def screen(program=None):
     terminals, and the narrowest one counts, so that nothing is cut off."""
     if os.environ.get("COLUMNS", "").isdigit() and int(os.environ["COLUMNS"]) > 0 and not program:
         return int(os.environ["COLUMNS"])
-    import subprocess
-    try:
-        rows = subprocess.run(["ps", "-axo", "pid=,tty=,comm="], capture_output=True, text=True, timeout=2).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    rows = [r.split(None, 2) for r in rows]
-    rows = [r for r in rows if len(r) == 3 and "?" not in r[1] and r[1] != "-"]
-    parent = [r[1] for r in rows if r[0] == str(os.getppid())]
-    ttys = parent or ({r[1] for r in rows if os.path.basename(r[2]) == program} if program else [])
+    rows = processes()
+    _, parent, _ = rows.get(str(os.getppid()), ("", "", ""))
+    ttys = {parent} if parent else {tty for _, tty, path in rows.values() if tty and os.path.basename(path) == program}
     return min(filter(None, map(width_of, ttys)), default=None)
 
 
@@ -61,15 +68,9 @@ def terminals(program):
     """→ which terminals `program` is open in, by the names they give themselves ("" for one we do not know).
 
     Codex draws all its windows from one background process, whose environment is that of the window it was first opened in."""
-    import subprocess
-    try:
-        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,tty=,comm="], capture_output=True, text=True, timeout=2).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return {""}
-    rows = {r[0]: r[1:] for r in (r.split(None, 3) for r in rows) if len(r) == 4}
-    found = set()
+    rows, found = processes(), set()
     for parent, tty, path in rows.values():
-        if os.path.basename(path) != program or "?" in tty or tty == "-":
+        if os.path.basename(path) != program or not tty:
             continue
         for _ in range(20):
             if parent not in rows or os.path.basename(path) in APPS:
@@ -106,7 +107,11 @@ def look(config, program, term):
 def wake(config):
     """Read what is due in a process of its own: drawing never waits for the network."""
     from . import sources
-    if sources.due(config):
+    try:
+        due = sources.due(config)
+    except Exception:  # `refresh` by hand runs into the same and says so
+        return
+    if due:
         import subprocess
         subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); from agent_quota.cli import main; main()",
                           os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "refresh", "--quiet"],
@@ -119,9 +124,10 @@ def draw(host, payload, room, programs=None):
     s = hosts.read(host, payload, config)
     theme, logos = looks(config, programs)
     rows = min(int(config["rows"]), hosts.ROWS.get(host, 9))
-    first, columns, hidden = layout.footer(s, hosts.plans(config, host), room, rows, logos, parts=config["session"])
-    wake(config)
-    return first, columns, hidden, theme
+    return *layout.footer(s, hosts.plans(config, host), room, rows, logos, parts=config["session"]), theme
+
+
+EDGE = {"claude": 4}  # columns at the end of a line that the CLI keeps for itself: it cuts what comes there
 
 
 def render(host):
@@ -130,9 +136,16 @@ def render(host):
         payload = payload if isinstance(payload, dict) else {}
     except ValueError:
         payload = {}
-    room = payload.get("terminal_width") or payload.get("render_width_chars") or screen() or 100
-    first, columns, hidden, theme = draw(host, payload, max(20, int(room) - 2))
-    sys.stdout.write(paint.ansi(layout.lines(first, columns, hidden), theme))
+    try:
+        room = hosts.number(payload.get("terminal_width"), payload.get("render_width_chars")) or screen() or 100
+        first, columns, hidden, theme = draw(host, payload, max(20, int(room) - EDGE.get(host, 2)))
+        sys.stdout.write(paint.ansi(layout.lines(first, columns, hidden), theme))
+    except Exception as e:  # an empty footer says nothing; this can be reported
+        import traceback
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        sys.stdout.write(f"agent-quota: {type(e).__name__} at {os.path.basename(at.filename)}:{at.lineno}")
+    sys.stdout.flush()
+    wake(store.config())
 
 
 def demo(count):
@@ -157,6 +170,8 @@ def refresh(quiet):
     results = sources.refresh(config, force=not quiet)
     if quiet:
         return
+    for wrong_ in store.complaints():
+        print(f"! {store.CONFIG}: {wrong_}")
     now = store.readings()
     for name, error in sorted(results.items()):
         print(f"{'!' if error else '✓'} {name:<12} {error or ''}".rstrip())
@@ -167,18 +182,27 @@ def refresh(quiet):
             count, _ = layout.cards(r, time.time())
             ends = ", ".join(time.strftime("%m-%d %H:%M", time.localtime(e)) for e in r["cards"]["ends"] if e > time.time())
             what += f"  reset ×{count}" + (f" (until {ends})" if ends else "")
-        print(f"  {plan:<12} {what}")
+        old = time.time() - r["at"] > 600
+        print(f"  {plan:<12} {what}" + (f"  {layout.since(r['at'], time.time())}" if old else ""))
     missing = [p for p in sources.API if p not in results]
     if missing:
         print("\n  no key yet: " + ", ".join(missing) + f"   ({store.me()} add PLAN)")
 
 
 def main():
-    args = sys.argv[1:]
-    name = args[0] if args else "help"
+    try:
+        sys.exit(run(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def run(args):
+    """→ the exit status: 0 or None when it went well, 2 when the command makes no sense."""
+    name = args[0] if args and not {"-h", "--help"} & set(args) else "help"
     if name == "render":
-        host = args[args.index("--host") + 1] if "--host" in args[:-1] else "claude"
-        return render(host)
+        if sys.stdin.isatty():  # typed by hand: it would wait for a CLI that is not there
+            return wrong("render is what the CLIs call, with their JSON on stdin. To look at the footer: " + store.me() + " demo")
+        return render(args[args.index("--host") + 1] if "--host" in args[:-1] else "claude")
     if name == "mcp":
         from . import mcp
         return mcp.serve()
@@ -189,4 +213,10 @@ def main():
     from . import setup, sources
     if name in ("setup", "uninstall", "add", "remove"):
         return getattr(setup, name)(args[1:])
+    if name in ("--version", "-V", "version"):
+        return print(__version__)
+    if name != "help":
+        return wrong(f"{name}: no such command. {store.me()} help lists them.")
     print(HELP % (__version__, ", ".join(sources.API), store.CONFIG))
+    if store.me() != "agent-quota":
+        print(f"  here it is called {store.me()}")
