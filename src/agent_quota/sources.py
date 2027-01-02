@@ -2,8 +2,7 @@
 
 Three kinds, in the order they are trusted:
   1. the vendor's own CLI (claude, codex, agy, gh, arkcli, bl), which never costs quota and never shows us a login;
-  2. the vendor's own API, with a key (or, where there are no keys, a login cookie) you gave us, sent to that vendor
-     and nowhere else;
+  2. the vendor's own API, with a key you gave us, sent to that vendor and nowhere else;
   3. a usage tool you already run (CodexBar, OpenUsage) and any command that prints our JSON.
 """
 import datetime
@@ -125,7 +124,7 @@ def hidden(text, *typed):
 
 
 class Refused(Exception):
-    """The vendor does not accept this key or cookie."""
+    """The vendor does not accept this key."""
 
 
 def said(e, *typed):
@@ -135,22 +134,20 @@ def said(e, *typed):
     return hidden(str(e) if type(e) in (ValueError, Refused) else f"{type(e).__name__}: {e}", *typed)
 
 
-def get(url, headers, body=None):
+def get(url, headers):
     import urllib.error
     import urllib.request  # here, not on top: drawing the footer must not pay for it
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):  # a key must not follow a redirect to another host
             return None
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(url, data, {"Accept": "application/json", "User-Agent": f"agent-quota/{__version__}",
-                                                 **({"Content-Type": "application/json"} if data else {}), **headers})
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": f"agent-quota/{__version__}", **headers})
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=WAIT) as answer:
             return json.loads(answer.read(2_000_000))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403) or 300 <= e.code < 400:  # a redirect is the way to a login page
-            raise Refused(f"key or login refused ({e.code})") from None
+            raise Refused(f"key refused ({e.code})") from None
         raise
 
 
@@ -178,7 +175,7 @@ def claude(plan="claude", folder=None):
     default = not folder or os.path.realpath(os.path.expanduser(folder)) == os.path.realpath(os.path.expanduser("~/.claude"))
     env = {"CLAUDE_CONFIG_DIR": "" if default else os.path.expanduser(folder)}  # "": the CLI that called us may have one of its own
     out = ask([find("claude"), "-p", "/usage", "--output-format", "json", "--no-session-persistence",
-               "--setting-sources", "", "--strict-mcp-config"], "claude, then /login", env=env)
+               "--setting-sources", "", "--strict-mcp-config"], "claude, then /login", env=env, wait=60)  # see pace()
     return {plan: {"windows": claude_windows(out["result"])}}
 
 
@@ -485,83 +482,6 @@ def openrouter(k):
     return {"balance": money(c["total_credits"] - c["total_usage"])}
 
 
-def qwen_coding(k):
-    """Coding Plan of Alibaba Model Studio. Some mainland accounts are only answered in the console, not to a key."""
-    error = None
-    for host, region, code in (("bailian.console.aliyun.com", "cn-beijing", "cn"), ("modelstudio.console.alibabacloud.com", "ap-southeast-1", "intl")):
-        url = (f"https://{host}/data/api.json?action=zeldaEasy.broadscope-bailian.codingPlan.queryCodingPlanInstanceInfoV2"
-               f"&product=broadscope-bailian&api=queryCodingPlanInstanceInfoV2&currentRegionId={region}")
-        try:
-            return {"windows": qwen_coding_windows(get(url, {**bearer(k), "x-api-key": k, "X-DashScope-API-Key": k},
-                                                       {"queryCodingPlanInstanceInfoRequest": {"commodityCode": f"sfm_codingplan_public_{code}"}}))}
-        except (Refused, ValueError) as e:
-            error = error or e
-    raise error
-
-
-def qwen_coding_windows(d):
-    out = []
-    for label, name in (("5h", "per5Hour"), ("7d", "perWeek"), ("mo", "perBillMonth")):
-        row = dig(d, name + "TotalQuota")
-        if row and float(row[name + "TotalQuota"]) > 0 and row.get(name + "UsedQuota") is not None:
-            out.append(window(label, float(row[name + "UsedQuota"]) / float(row[name + "TotalQuota"]) * 100, row.get(name + "QuotaNextRefreshTime")))
-    if not out:
-        raise ValueError("no coding plan in the answer: " + str(d.get("message") or d.get("code") or "")[:80])
-    return out
-
-
-def cookie(text, name=None):
-    """What was pasted → a Cookie header; with `name`, that one cookie and nothing else that came along."""
-    text = re.sub(r"^cookie:\s*", "", text.strip(), flags=re.I)
-    if not name:
-        return text
-    found = re.search(rf"(?:^|;)\s*{name}=([^;\s]+)", text)
-    if not found and re.search(r"[=;\s]", text):  # cookies of some other site: they are not for this one
-        raise ValueError(f"no {name} in it")
-    return f"{name}={found[1] if found else text}"
-
-
-def qoder(k, host="qoder.com"):
-    """Qoder has no keys: the number behind its usage page, asked with the login cookie you pasted."""
-    return {"windows": qoder_windows(get(f"https://{host}/api/v2/me/usages/big_model_credits", {
-        "Cookie": cookie(k), "Origin": f"https://{host}", "Referer": f"https://{host}/account/usage", "X-Requested-With": "XMLHttpRequest"}))}
-
-
-def qoder_cn(k):
-    return qoder(k, "qoder.com.cn")
-
-
-def qoder_windows(d):
-    """Your credits and those shared with you, as one number."""
-    used = limit = 0
-    for name in ("totalQuota", "sharedQuota"):
-        row = (d.get(name) or {}).get("quotaSummary") or {}
-        used, limit = used + (row.get("usedValue") or 0), limit + (row.get("limitValue") or 0)
-    if not limit:
-        raise ValueError("no credits")
-    return [window("mo", used / limit * 100, d.get("nextResetAt"))]
-
-
-SESSION = {"cursor": "WorkosCursorSessionToken"}  # the one cookie that is needed; the rest is neither sent nor kept
-
-
-def cursor(k):
-    """Cursor has no keys for this: the number behind cursor.com's dashboard, asked with the login cookie you pasted."""
-    return {"windows": cursor_windows(get("https://cursor.com/api/usage-summary", {"Cookie": cookie(k, SESSION["cursor"])}))}
-
-
-def cursor_windows(d):
-    mine, team = d.get("individualUsage") or {}, d.get("teamUsage") or {}
-    plan = mine.get("plan") or {}
-    used = plan.get("totalPercentUsed")
-    if used is None:
-        row = next((r for r in (plan, mine.get("overall") or {}, team.get("pooled") or {}) if r.get("limit")), None)
-        if not row:
-            raise ValueError("no limits")
-        used = (row.get("used") or 0) / row["limit"] * 100
-    return [window("mo", used, d.get("billingCycleEnd"))]
-
-
 # plan: (reader, environment names, where to get the key)
 API = {
     "glm": (glm, ("ZHIPU_API_KEY", "ZHIPUAI_API_KEY", "BIGMODEL_API_KEY", "GLM_API_KEY", "Z_AI_API_KEY", "ZAI_API_KEY"), "https://bigmodel.cn/usercenter/proj-mgmt/apikeys"),
@@ -571,12 +491,7 @@ API = {
     "mimo": (mimo, ("MIMO_TOKEN_PLAN_KEY",), "https://mimo.mi.com"),
     "moonshot": (moonshot, ("MOONSHOT_API_KEY",), "https://platform.kimi.com/console/api-keys"),
     "openrouter": (openrouter, ("OPENROUTER_API_KEY",), "https://openrouter.ai/settings/keys"),
-    "qwen": (qwen_coding, ("BAILIAN_CODING_PLAN_API_KEY", "ALIBABA_CODING_PLAN_API_KEY"), "https://bailian.console.aliyun.com"),
-    "cursor": (cursor, ("CURSOR_COOKIE",), "https://cursor.com/dashboard"),
-    "qoder": (qoder, ("QODER_COOKIE",), "https://qoder.com/account/usage"),
-    "qoder-cn": (qoder_cn, ("QODER_CN_COOKIE",), "https://qoder.com.cn/account/usage"),
 }
-COOKIES = ("cursor", "qoder", "qoder-cn")  # no keys there: these take the login cookie of the page above
 
 
 # ---------- 3. tools you already run
@@ -646,18 +561,33 @@ TOOLS = {"codexbar": codexbar, "openusage": openusage}
 EVERY = {"claude": 300, "codex": 60, "agy": 60, "copilot": 600, "codexbar": 600, "openusage": 120}  # seconds; the rest 300
 
 
+def pace(plan):
+    """For /usage Claude's CLI also goes through every session log of the last week: a few seconds, or half a minute of work when there
+    are gigabytes of them. The longer that took, the longer until we ask again, but always before the reading turns grey. When it
+    gave no answer at all, ten minutes at most."""
+    try:
+        with open(tried(plan), encoding="utf-8") as f:
+            took = float(f.read() or 0)
+    except (OSError, ValueError):
+        took = 0
+    return max(EVERY["claude"], min(1500, 60 * took))
+
+
+def tried(name):
+    """Its age says when this was last asked, and what is in it how many seconds the answer took."""
+    return os.path.join(store.CACHE, "tried-" + store.safe(name))
+
+
 def jobs(config):
     """[(name, every, call)] for whatever this machine has. Direct readers come first and win over tools."""
     on = config["sources"]
     out = []
     for name, call in CLIS.items():
-        if name in API and key(name):
-            continue  # Qwen: you gave us the key of one plan, so that is the one to show
         if on.get(name, True) and name not in config["hide"] and find(NEEDS.get(name, name)):
             if name == "claude":
                 for label, folder in store.claude_accounts(config).items():
                     plan = store.claude_plan(label)
-                    out.append((plan, EVERY[name], lambda p=plan, f=folder: claude(p, f)))
+                    out.append((plan, pace(plan), lambda p=plan, f=folder: claude(p, f)))
                 continue
             at_rest = name == "agy" and not speeds.running(name)  # its CLI takes four seconds and 250 MB to say that nothing changed
             out.append((name, 300 if at_rest else EVERY.get(name, 300), call))
@@ -671,6 +601,14 @@ def jobs(config):
         if on.get(name, True) and find(name):
             out.append((name, EVERY[name], call))
     return out
+
+
+def left(config):
+    """Plans with a key or numbers on this disk that nothing here reads any more, like those an earlier version took a login cookie for.
+    Right after a full `refresh`, when whatever a tool still reads has just been written again."""
+    read = {name.split("@")[0] for name, _, _ in jobs(config)} | {name for name in CLIS if find(NEEDS.get(name, name))}
+    old = [p for p in store.readings() if p.split("@")[0] not in read and store.age(os.path.join("plans", store.safe(p) + ".json")) > 600]
+    return sorted({p for p in keys() if p not in API} | set(old))
 
 
 def due(config):
@@ -700,6 +638,7 @@ def read_due(config, force, only):
     results = {}
 
     def one(name, call):
+        began, most = time.monotonic(), 3600
         try:
             for plan, reading in call().items():
                 if name in TOOLS and plan in direct:
@@ -709,9 +648,14 @@ def read_due(config, force, only):
                         store.save(plan, reading)
             results[name] = None
         except Exception as e:  # signed out, offline, a changed format: the last reading stays
-            results[name] = said(e)
+            results[name], most = said(e), 10
+        try:
+            with open(tried(name), "w", encoding="utf-8") as f:
+                f.write(f"{min(most, time.monotonic() - began):.1f}")
+        except OSError:  # the cache was deleted meanwhile, or the disk is full
+            pass
     for name, _, _ in todo:
-        open(os.path.join(store.CACHE, "tried-" + store.safe(name)), "w").close()
+        open(tried(name), "w").close()
     store.sweep("seen", 2 * 86400)
     threads = [threading.Thread(target=one, args=(n, c), daemon=True) for n, _, c in todo]
     for t in threads:

@@ -59,23 +59,23 @@ Claude Code 装完没变化？如果你启动时带了 `--settings 某个.json`�
 | Copilot | `gh`，用的是 GitHub 没公开说明的接口 | `gh` 登录过就行 | 试过（免费版） |
 | 豆包（火山方舟 Coding Plan、Agent Plan） | 火山官方的 `arkcli` | `arkcli auth login` | 没有 |
 | 通义千问（百炼 Token Plan） | 百炼官方的 `bl` | `bl auth login --oauth` | 没有 |
-| 通义千问（百炼 Coding Plan） | 控制台接口，没公开说明，部分国内账号会被拒绝 | 填 `sk-sp-` 开头的密钥 | 没有 |
-| MiniMax、小米 MiMo、DeepSeek、Moonshot、OpenRouter | 官方接口 | 填密钥 | 没有 |
-| 智谱 GLM、Kimi Code | 各家的接口，没公开说明 | 填密钥 | 没有 |
+| DeepSeek、Moonshot、OpenRouter | 官方接口 | 填密钥 | 没有 |
+| 智谱 GLM、Kimi Code、MiniMax、小米 MiMo | 各家的接口，没公开说明 | 填密钥 | 没有 |
 | Grok Build | `grok usage --json`，需要 2.0 以上 | 登录过就行 | 没有 |
-| Cursor、Qoder（国际版 `qoder`，国内版 `qoder-cn`） | 官网用量页背后的接口，没公开说明 | 粘贴登录 cookie | 没有 |
 | [CodexBar](https://github.com/steipete/CodexBar)、[OpenUsage](https://github.com/robinebers/openusage) 能读的 | 碰巧装了就一起显示 | 不用做什么 | 没有 |
 
 “没有”是指按官方文档或别的开源项目写的，用录好的数据测过，手上没有账号实测。不对的话[提个 issue](CONTRIBUTING.md)，我来修。
 
 `agent-quota add glm` 填密钥，输入时不显示，当场试一次再保存。`agent-quota refresh` 立刻全部读一遍，说明哪家没读到、设置里哪一项写得不对。
 
-Cursor 和 Qoder 没有能查用量的密钥，只能用登录 cookie，命令会告诉你去哪里复制。程序不会自己去读浏览器。cookie 等于你的登录状态。这两家的条款不允许用脚本取数据，百炼 Coding Plan 的密钥也只许在编程工具里用。查自己的用量算不算，由它们说了算，风险要自己担，不放心就别填这三样。
+Cursor 和 Qoder 没有能查用量的密钥，只有登录 cookie；百炼 Coding Plan 的用量只有网页控制台里有。所以这三样 agent-quota 自己不读，也从不要你的登录 cookie。你要是装了 CodexBar 或 OpenUsage，它们读得到的，这里会一起显示；装了 `bl` 的话，通义千问只看 `bl` 的，想看它们读的就在设置里写 `"sources": {"qwen": false}`。
+
+智谱和小米的套餐写明只在编程工具里用。查还剩多少不花套餐的额度，但条款没说这类小工具能不能查，密钥填不填你自己定。
 
 ## 你的登录信息
 
 - 不打开任何工具的登录文件，只问工具本身。
-- 填的密钥和 cookie 存在 `~/.config/agent-quota/keys.json`，只有你能读，只发给对应的那一家；分国内站和国际站的，可能两边都问一次。
+- 填的密钥存在 `~/.config/agent-quota/keys.json`，只有你能读，只发给对应的那一家；分国内站和国际站的，可能两边都问一次。
 - 缓存（`~/.cache/agent-quota`）里有百分比、恢复时间、余额、模型名，以及你给 Claude 账号起的名字和目录，没有邮箱和密钥。
 - 某个工具还没显示过底栏时，模型名从它的设置文件里读，只留模型和档位这两项。
 - 查用量不消耗额度。

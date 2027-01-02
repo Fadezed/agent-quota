@@ -354,15 +354,15 @@ def uninstall(args):
     if os.path.isdir(backup):
         print(f"\nCopies of the files as they were: {backup}")
     if sources.keys():
-        if sys.stdin.isatty() and ask(f"Forget the saved keys and cookies too ({', '.join(sources.keys())})?"):
+        if sys.stdin.isatty() and ask(f"Forget the saved keys too ({', '.join(sources.keys())})?"):
             os.remove(sources.KEYS)
             print("✓ forgotten")
         else:
-            print(f"Your keys and cookies are still in {sources.KEYS}")
+            print(f"Your keys are still in {sources.KEYS}")
 
 
 def secret(prompt):
-    """Read a line without showing it. Not getpass: a terminal cuts a line at 1024 bytes, and cookies are longer."""
+    """Read a line without showing it. Not getpass: a terminal cuts a line at 1024 bytes, and some keys come close to that."""
     if not sys.stdin.isatty():
         return sys.stdin.readline().strip()
     import termios
@@ -384,33 +384,20 @@ def secret(prompt):
     return re.sub(r"\x1b\[20[01]~", "", got.decode("utf-8", "ignore")).strip("\r\n\x04 ")
 
 
-SCRIPTS = "Their terms do not allow taking data out with a script."
-RISKY = {"cursor": SCRIPTS, "qoder": SCRIPTS, "qoder-cn": SCRIPTS, "qwen": "Alibaba allows this key inside coding tools only, and may block one used elsewhere."}
-
-
 def add(args):
     """Ask for a key without showing it, try it once, and keep it in a file only you can read."""
-    if args and args[0] in sources.CLIS and args[0] not in sources.API:
+    if args and args[0] in sources.CLIS:
         return wrong(f"{args[0]} takes no key: it is read through {sources.NEEDS.get(args[0], args[0])}, signed in on this machine")
     if not args or args[0] not in sources.API:
         return wrong((f"{args[0]}: not a plan that takes a key. " if args else "Which plan? ") + ", ".join(sources.API))
     plan, (call, names, page) = args[0], sources.API[args[0]]
-    if plan in sources.COOKIES:
-        print(f"{plan} has no keys, so this takes the cookie of your login. Whoever has it is signed in as you; it is kept in\n"
-              f"{sources.KEYS}, readable only by you, and sent to {page.split('/')[2]} only. It ends with that login.\n"
-              f"Open {page}, developer tools, Network, reload, pick a request to {page.split('/')[2]}, copy its Cookie header.")
-    else:
-        print(f"{plan}: get a key at {page}\nIt is kept in {sources.KEYS} and sent to {plan} only. ({names[0]} in the environment works too.)")
-    if plan in RISKY:
-        print(RISKY[plan] + " Whether a look at your own usage counts is for them to say; the risk is yours.")
-    key = secret(("cookie" if plan in sources.COOKIES else "key") + " (not shown): ")
+    print(f"{plan}: get a key at {page}\nIt is kept in {sources.KEYS} and sent to {plan} only. ({names[0]} in the environment works too.)")
+    key = secret("key (not shown): ")
     if not key:
         return
     if not key.isascii() or not key.isprintable():
         return wrong("! That does not look like one. Not saved.")
     try:
-        if plan in sources.COOKIES:
-            key = sources.cookie(key, sources.SESSION.get(plan))
         reading = call(key)
     except Exception as e:
         return wrong("! " + sources.said(e, key) + "\nNot saved.")
@@ -429,8 +416,11 @@ def remove(args):
         had, seen = keys.pop(plan, None), os.path.exists(reading)
         if had:
             store.write(sources.KEYS, keys)
-        if seen:
+        if seen and not (had and plan in [name.split("@")[0] for name, _, _ in sources.jobs(store.config())]):  # its own CLI may still read it
             os.remove(reading)
+            for tool in sources.TOOLS:  # one of them may have read it: ask again at the next draw, not in ten minutes
+                if os.path.exists(sources.tried(tool)):
+                    os.remove(sources.tried(tool))
         if had or seen:
             print(f"✓ {plan}: {'key' if had else 'last reading'} forgotten")
         else:

@@ -545,52 +545,17 @@ class Sources(unittest.TestCase):
         usage = {"per5HourPercentage": 0.25, "per5HourResetTime": 1787000400000, "per1WeekPercentage": 0, "per1MonthPercentage": 1}
         for d in (usage, {"data": {"DataV2": {"data": json.dumps({"data": usage})}}}):
             self.assertEqual([(x["label"], x["used"]) for x in sources.qwen_windows(d)], [("5h", 25), ("7d", 0), ("mo", 100)])
-        plan = {"data": {"codingPlanInstanceInfos": [{"planName": "Pro", "codingPlanQuotaInfo": {
-            "per5HourUsedQuota": "52", "per5HourTotalQuota": "1000", "per5HourQuotaNextRefreshTime": 1700000300000, "perWeekUsedQuota": 800, "perWeekTotalQuota": 5000,
-            "perBillMonthUsedQuota": 0, "perBillMonthTotalQuota": 0}}]}}
-        self.assertEqual([(x["label"], x["used"], x["reset"]) for x in sources.qwen_coding_windows(plan)], [("5h", 5, 1700000300), ("7d", 16, None)])
-        with self.assertRaisesRegex(ValueError, "ConsoleNeedLogin"):
-            sources.qwen_coding_windows({"code": "ConsoleNeedLogin"})
 
-    def test_cursor_and_qoder(self):
-        self.assertEqual(sources.cursor_windows({"billingCycleEnd": "2026-02-01T00:00:00.000Z", "individualUsage": {"plan": {"used": 1500, "limit": 5000, "totalPercentUsed": 30.4}}})[0]["used"], 30)
-        self.assertEqual(sources.cursor_windows({"individualUsage": {"plan": {"limit": 0}}, "teamUsage": {"pooled": {"used": 5, "limit": 10}}})[0]["used"], 50)
-        q = {"nextResetAt": "2026-09-01T00:00:00Z", "totalQuota": {"quotaSummary": {"usedValue": 1500, "limitValue": 1500}}, "sharedQuota": {"quotaSummary": {"usedValue": 200, "limitValue": 1000}}}
-        self.assertEqual(sources.qoder_windows(q)[0]["used"], 68)
-        for call in (lambda: sources.cursor_windows({}), lambda: sources.qoder_windows({"totalQuota": None})):
-            with self.assertRaises(ValueError):
-                call()
-
-    def test_a_cookie_goes_to_its_own_site_and_brings_nothing_else(self):
-        seen = []
-
-        def get(url, headers, body=None):
-            seen.append((url.split("/")[2], headers["Cookie"]))
-            return {"individualUsage": {"plan": {"totalPercentUsed": 1}}, "totalQuota": {"quotaSummary": {"usedValue": 1, "limitValue": 2}}}
-        with mock.patch.object(sources, "get", get):
-            for pasted in ("Cookie: a=1; WorkosCursorSessionToken=u%3A%3Aj.w.t; b=2", "WorkosCursorSessionToken=u%3A%3Aj.w.t", "u%3A%3Aj.w.t"):
-                sources.cursor(pasted)
-            with self.assertRaisesRegex(ValueError, "no Workos"):
-                sources.cursor("Cookie: session=abc; auth=xyz")
-            with mock.patch("sys.stdin", io.StringIO("Cookie: a=1; WorkosCursorSessionToken=t; b=2\n")), mock.patch("sys.stdout", io.StringIO()):
-                setup.add(["cursor"])
-            self.assertEqual(sources.keys()["cursor"], "WorkosCursorSessionToken=t")
-            setup.remove(["cursor"])
-            seen.pop()
-            sources.qoder("cookie: a=1; b=2")
-            sources.qoder_cn("a=1; b=2")
-        self.assertEqual(seen, [("cursor.com", "WorkosCursorSessionToken=u%3A%3Aj.w.t")] * 3 + [("qoder.com", "a=1; b=2"), ("qoder.com.cn", "a=1; b=2")])
-
-    def test_a_long_cookie_can_be_pasted(self):
+    def test_a_long_key_can_be_pasted(self):
         import pty
-        text = "a=" + "x" * 5000
+        text = "sk" + "x" * 5000
         pid, fd = pty.fork()
         if not pid:
-            got = setup.secret("cookie: ")
+            got = setup.secret("key: ")
             os.write(1, f"[{len(got)} {got == text}]".encode())
             os._exit(0)
         out = b""
-        while b"cookie: " not in out:
+        while b"key: " not in out:
             out += os.read(fd, 1000)
         time.sleep(0.3)
         os.write(fd, ("\x1b[200~" + text + "\x1b[201~\r").encode())
@@ -616,8 +581,34 @@ class Sources(unittest.TestCase):
     def test_what_is_on_this_machine_is_found(self):
         with mock.patch.object(sources, "find", lambda n: n in ("arkcli", "bl", "gh")), mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "k"}, clear=True):
             self.assertEqual([j[0] for j in sources.jobs(store.DEFAULTS)], ["copilot", "doubao", "qwen", "deepseek"])
-            os.environ["BAILIAN_CODING_PLAN_API_KEY"] = "k"
-            self.assertEqual([j[0] for j in sources.jobs(store.DEFAULTS)], ["copilot", "doubao", "deepseek", "qwen"])
+
+    def test_no_login_cookie_is_taken_or_used(self):
+        old = {"CURSOR_COOKIE": "c", "QODER_COOKIE": "c", "QODER_CN_COOKIE": "c", "BAILIAN_CODING_PLAN_API_KEY": "k"}
+        out = io.StringIO()
+        with mock.patch.object(sources, "find", lambda n: None), mock.patch.dict(os.environ, old, clear=True), \
+                mock.patch.object(setup, "secret", side_effect=AssertionError("asked for it")), mock.patch("sys.stdout", out), mock.patch("sys.stderr", out):
+            store.write(sources.KEYS, {"cursor": "a-login", "glm": "k"})  # saved by an earlier version
+            self.addCleanup(lambda: os.path.exists(sources.KEYS) and os.remove(sources.KEYS))
+            self.assertEqual([j[0] for j in sources.jobs(store.DEFAULTS)], ["glm"])
+            for plan in ("cursor", "qoder", "qoder-cn", "qwen"):
+                self.assertEqual(setup.add([plan]), 2, plan)
+            with mock.patch.object(sources, "refresh", lambda *a, **k: {"glm": None}):
+                cli.refresh(quiet=False)
+            self.assertIn("not used any more: cursor ", out.getvalue())
+            self.assertNotIn("a-login", out.getvalue())
+            setup.remove(["cursor"])
+            self.assertEqual(sources.keys(), {"glm": "k"})
+
+    def test_numbers_nobody_reads_any_more_are_named(self):
+        store.write(sources.KEYS, {"glm": "k"})
+        self.addCleanup(lambda: os.path.exists(sources.KEYS) and os.remove(sources.KEYS))
+        for plan in ("qoder", "cursor", "glm", "claude"):
+            store.save(plan, {"windows": [sources.window("mo", 44, None)]})
+            self.addCleanup(lambda f=os.path.join(store.CACHE, "plans", plan + ".json"): os.path.exists(f) and os.remove(f))
+        for plan in ("qoder", "glm", "claude"):  # cursor was written just now, by CodexBar for one
+            os.utime(os.path.join(store.CACHE, "plans", plan + ".json"), (time.time() - 7200,) * 2)
+        with mock.patch.object(sources, "find", lambda n: "/bin/" + n if n == "claude" else None), mock.patch.dict(os.environ, {"QODER_COOKIE": "c"}):
+            self.assertEqual(sources.left({**store.DEFAULTS, "sources": {"claude": False}}), ["qoder"])
 
     def test_tools(self):
         got = sources.codexbar_readings([{"provider": "qoder", "usage": {"primary": {"usedPercent": 31.4, "resetsAt": "2027-01-01T00:00:00Z"}, "updatedAt": "2026-12-26T00:00:00Z"}},
@@ -879,6 +870,50 @@ echo "{\\"result\\": \\"Current session: $used% used\\"}"\n""")
             self.assertEqual(set(sources.refresh(config).values()), {None})
         self.assertEqual({k: r["windows"][0]["used"] for k, r in store.readings().items()}, {"claude@home": 10, "claude@work": 70})
 
+    def test_a_slow_claude_is_asked_less_often(self):
+        self.cli("claude", """/bin/sleep .3; echo '{"result": "Current session: 10% used"}'\n""")
+        self.assertEqual([j[1] for j in sources.jobs(store.DEFAULTS)], [300])
+        self.assertEqual(sources.refresh(store.DEFAULTS), {"claude": None})
+        with open(sources.tried("claude"), encoding="utf-8") as f:
+            self.assertGreaterEqual(float(f.read()), .3)
+        for took, every in (("0.3", 300), ("7.1", 426), ("24", 1440), ("60.0", 1500), ("", 300), ("x", 300)):
+            with open(sources.tried("claude"), "w", encoding="utf-8") as f:
+                f.write(took)
+            self.assertEqual([j[1] for j in sources.jobs(store.DEFAULTS)], [every], took)
+        past = time.time() - 400
+        for took, asked in (("24", {}), ("1", {"claude": None})):
+            with open(sources.tried("claude"), "w", encoding="utf-8") as f:
+                f.write(took)
+            os.utime(sources.tried("claude"), (past, past))
+            self.assertEqual(sources.refresh(store.DEFAULTS), asked, took)
+
+    def test_a_claude_that_gives_no_answer_is_asked_again_in_ten_minutes(self):
+        waits = []
+
+        def run(args, **how):
+            waits.append(how.get("wait"))
+            raise subprocess.TimeoutExpired(args, how["wait"])
+        self.cli("claude", "exit 1\n")
+        clock = iter((0, 60, 60))
+        with mock.patch.object(sources, "run", run), mock.patch.object(sources.time, "monotonic", lambda: next(clock, 60)):
+            self.assertEqual(sources.refresh(store.DEFAULTS), {"claude": "no answer in 60 seconds"})
+        self.assertEqual(waits, [60])
+        self.assertEqual([j[1] for j in sources.jobs(store.DEFAULTS)], [600])
+
+    def test_a_cache_deleted_meanwhile_is_no_error(self):
+        self.cli("claude", "exit 1\n")
+        with mock.patch.object(sources, "claude", lambda *a: shutil.rmtree(store.CACHE) or {}), mock.patch.object(threading, "excepthook") as fell:
+            self.assertEqual(sources.refresh(store.DEFAULTS), {"claude": None})
+        fell.assert_not_called()
+        os.makedirs(store.CACHE, exist_ok=True)
+
+    def test_no_cards_are_not_mentioned(self):
+        for count, said in ((0, False), (2, True)):
+            store.save("codex", {"windows": [w("5h", 10)], "cards": {"count": count, "ends": [NOW + 9e5] * count}})
+            with mock.patch.object(sources, "refresh", lambda *a, **k: {}), mock.patch("sys.stdout", io.StringIO()) as out:
+                cli.refresh(quiet=False)
+            self.assertEqual("reset ×" in out.getvalue(), said)
+
     def test_a_tool_fills_in_but_never_replaces_the_vendor(self):
         self.says("grok", {"status": "ok", "plan": "Pro", "period": "weekly", "usedPercent": 42.5, "resetsAt": "2027-06-08T00:00:00Z"})
         self.says("codexbar", [{"provider": "grok", "usage": {"primary": {"usedPercent": 1, "windowMinutes": 10080}}},
@@ -958,21 +993,20 @@ echo "{\\"result\\": \\"Current session: $used% used\\"}"\n""")
     def test_a_key_goes_to_its_own_vendor_only(self):
         own = {"glm": "open.bigmodel.cn api.z.ai", "kimi": "api.kimi.com api.kimi.ai", "deepseek": "api.deepseek.com", "minimax": "api.minimax.cn api.minimax.io",
                "mimo": "token-plan-cn.xiaomimimo.com token-plan-sgp.xiaomimimo.com token-plan-ams.xiaomimimo.com", "moonshot": "api.moonshot.cn api.moonshot.ai",
-               "openrouter": "openrouter.ai", "qwen": "bailian.console.aliyun.com modelstudio.console.alibabacloud.com",
-               "cursor": "cursor.com", "qoder": "qoder.com", "qoder-cn": "qoder.com.cn"}
+               "openrouter": "openrouter.ai"}
         for name, (call, _, page) in sources.API.items():
             asked = []
 
-            def get(url, headers, body=None):
+            def get(url, headers):
                 self.assertTrue(url.startswith("https://"), url)
                 asked.append(url.split("/")[2])
                 raise sources.Refused("no")
             with mock.patch.object(sources, "get", get), self.assertRaises(sources.Refused):
-                call("WorkosCursorSessionToken=x" if name == "cursor" else "x=y" if name in sources.COOKIES else "k")
+                call("k")
             self.assertEqual(asked, own[name].split(), name)
 
     def test_an_international_key_is_found(self):
-        def get(url, headers, body=None):
+        def get(url, headers):
             if "minimax.cn" in url:
                 return {"base_resp": {"status_code": 1016, "status_msg": "invalid api key"}}  # with status 200
             if "token-plan-cn" in url:
@@ -984,7 +1018,7 @@ echo "{\\"result\\": \\"Current session: $used% used\\"}"\n""")
             self.assertEqual([sources.minimax("k")["windows"][0]["used"], sources.mimo("k")["windows"][0]["used"]], [12, 25])
         asked = []
 
-        def far(url, headers, body=None):
+        def far(url, headers):
             asked.append(url.split("/")[2])
             if len(asked) == 1:
                 raise urllib.error.URLError("no route")
@@ -1063,6 +1097,19 @@ class Commands(unittest.TestCase):
             status, out, err = self.typed("render")
         self.assertEqual((status, out), (2, ""))
         self.assertIn("demo", err)
+
+    def test_a_forgotten_key_leaves_what_others_read(self):
+        store.write(sources.KEYS, {"qwen": "k", "cursor": "c"})  # saved by an earlier version
+        self.addCleanup(lambda: os.path.exists(sources.KEYS) and os.remove(sources.KEYS))
+        for plan in ("qwen", "cursor"):
+            store.save(plan, {"windows": [sources.window("mo", 44, None)]})
+        open(sources.tried("codexbar"), "w").close()
+        self.assertEqual(self.typed("remove", "qwen", "cursor", find=lambda n: "/bin/bl" if n == "bl" else None)[0], 0)
+        self.assertEqual(sources.keys(), {})
+        self.assertIn("qwen", store.readings())  # from `bl`
+        self.assertNotIn("cursor", store.readings())
+        self.assertFalse(os.path.exists(sources.tried("codexbar")))  # so it is asked at the next draw
+        self.typed("remove", "qwen")
 
     def test_a_forgotten_key_takes_its_reading_along(self):
         store.write(sources.KEYS, {"glm": "k", "kimi": "k2"})

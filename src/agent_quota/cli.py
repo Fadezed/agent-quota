@@ -154,7 +154,7 @@ def demo(count):
     def w(label, used, hours):
         return {"label": label, "used": used, "reset": now + hours * 3600}
     made_up = [("claude", [w("5h", 34, 2), w("7d", 71, 55), w("Fable", 14, 34)]), ("codex", [w("5h", 60, 3), w("7d", 9, 150)]),
-               ("agy", [w("5h", 28, 3), w("7d", 60, 26)]), ("copilot", [w("mo", 82, 140)]), ("cursor", [w("mo", 44, 140)]),
+               ("agy", [w("5h", 28, 3), w("7d", 60, 26)]), ("copilot", [w("mo", 82, 140)]), ("qwen", [w("5h", 5, 2), w("7d", 44, 90)]),
                ("kimi", [w("5h", 100, 2), w("7d", 40, 70)]), ("glm", [w("5h", 12, 2), w("7d", 33, 90)]), ("deepseek", [])]
     models = {"codex": ("GPT-6.2-Sol", "high"), "agy": ("Gemini 4 Neon", "high")}
     speeds = {"codex": 37, "agy": 153}
@@ -178,8 +178,8 @@ def refresh(quiet):
     print()
     for plan, r in now.items():
         what = "  ".join(f"{w['label']} {w['used']}%" for w in r.get("windows") or []) or "{amount} {currency}".format(**r["balance"])
-        if r.get("cards"):
-            count, _ = layout.cards(r, time.time())
+        count, _ = layout.cards(r, time.time())
+        if count:
             ends = ", ".join(time.strftime("%m-%d %H:%M", time.localtime(e)) for e in r["cards"]["ends"] if e > time.time())
             what += f"  reset ×{count}" + (f" (until {ends})" if ends else "")
         old = time.time() - r["at"] > 600
@@ -187,6 +187,9 @@ def refresh(quiet):
     missing = [p for p in sources.API if p not in results]
     if missing:
         print("\n  no key yet: " + ", ".join(missing) + f"   ({store.me()} add PLAN)")
+    left = sources.left(config)
+    if left:
+        print(f"\n! left from before, not used any more: {', '.join(left)}   (to delete: {store.me()} remove {' '.join(left)})")
 
 
 def main():

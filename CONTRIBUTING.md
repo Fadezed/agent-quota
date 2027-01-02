@@ -16,6 +16,7 @@ Most readers here were written without an account to try them on, so what helps 
 What a reader may not do:
 
 - open another program's credential file, keychain entry or browser cookies;
+- ask for a login cookie, or call the vendor's web console;
 - call a model, or anything else that uses up quota;
 - pretend to be a browser or another client;
 - send a key anywhere but to its own vendor.

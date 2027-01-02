@@ -68,29 +68,28 @@ Codex may draw every window from one background process. With several windows op
 | Kimi Code | usage endpoint Kimi's own CLI calls; not documented | API key | no, sample data |
 | Kimi platform (`moonshot`) | official balance API | API key | no, sample data |
 | DeepSeek | official balance API | API key | no, sample data |
-| MiniMax | official token plan API | subscription key | no, sample data |
-| MiMo | official token plan API | token plan key | no, sample data |
+| MiniMax | its token plan endpoint; no public docs found | subscription key | no, sample data |
+| MiMo | its token plan endpoint; no public docs found | token plan key | no, sample data |
 | OpenRouter | official key API | API key | no, sample data |
 | Doubao (Volcengine Coding Plan, Agent Plan) | `arkcli usage plan`, Volcengine's own CLI | `arkcli auth login` | no, sample data |
 | Qwen (Alibaba Token Plan) | `bl`, Alibaba Model Studio's own CLI | `bl auth login --oauth` | no, sample data |
-| Qwen (Alibaba Coding Plan) | quota endpoint of the console; not documented, and some mainland accounts are refused | Coding Plan key (`sk-sp-…`) | no, sample data |
 | Grok Build | `grok usage --json`; needs 2.0 or later | grok signed in | no, sample data |
-| Cursor | the usage endpoint behind cursor.com's dashboard; not documented | login cookie | no, sample data |
-| Qoder (`qoder`, `qoder-cn`) | the endpoint behind Qoder's usage page; not documented | login cookie | no, sample data |
 | Anything [CodexBar](https://github.com/steipete/CodexBar) or [OpenUsage](https://github.com/robinebers/openusage) reads | their CLI, if you happen to have it | nothing more | no, sample data |
 
 "Sample data" means the reader was written from the vendor's docs or from another open-source tool and tested against recorded answers, not against a live account. If yours is wrong, [open an issue](CONTRIBUTING.md): that is how it gets fixed.
 
 `agent-quota add glm` asks for a key without showing it, tries it once, and saves it. A key already in the environment is found by itself.
 
-Cursor and Qoder have no key for this, so `agent-quota add cursor` takes the cookie of your login instead and tells you where to copy it. It is never read from your browser. A cookie is as good as being signed in, and it ends when that login does. Their terms do not allow taking data out with a script, and Alibaba allows its Coding Plan key inside coding tools only. Whether a look at your own usage counts is for them to say, so the risk is yours; leave these three out if you would rather not.
+Cursor and Qoder have no key for this, only the cookie of your login, and for Alibaba's Coding Plan only the web console has the numbers. So agent-quota does not read these three itself, and never asks for a login cookie. If you have CodexBar or OpenUsage and they read them, they show up here too; where `bl` is installed, Qwen comes from `bl` alone, unless the settings say `"sources": {"qwen": false}`.
+
+GLM and MiMo sell their plans for use in coding tools. Asking how much is left uses none of the plan, but their terms do not say whether a tool like this may ask. Whether to add those keys is up to you.
 
 `agent-quota refresh` reads everything now and tells you what failed, and what it cannot use in your settings.
 
 ## What it does with your logins
 
 - It never opens a CLI's credential files. It asks the CLI.
-- A key or cookie you add is kept in `~/.config/agent-quota/keys.json`, readable only by you, and sent only to its own vendor. A vendor with a Chinese and an international site may be asked at both. Redirects are refused.
+- A key you add is kept in `~/.config/agent-quota/keys.json`, readable only by you, and sent only to its own vendor. A vendor with a Chinese and an international site may be asked at both. Redirects are refused.
 - The cache (`~/.cache/agent-quota`) holds percentages, reset times, balances, model names, and the labels and folders of your Claude accounts. No email, no key.
 - Until a CLI has drawn the footer once, the model name comes from its settings file. The model and effort are the only things kept from it.
 - For the output speed it reads times, token counts and model names from the session logs on your disk. Nothing you wrote or were answered is kept or sent.
@@ -154,7 +153,7 @@ python3 -m unittest discover tests
 
 ## Thanks
 
-[CodexBar](https://github.com/steipete/CodexBar) (MIT), [OpenUsage](https://github.com/robinebers/openusage) and cc-switch, whose sources and docs show how these quotas can be read. Doubao, Qwen, Cursor and Qoder were written after reading CodexBar.
+[CodexBar](https://github.com/steipete/CodexBar) (MIT), [OpenUsage](https://github.com/robinebers/openusage) and cc-switch, whose sources and docs show how these quotas can be read. Doubao and Qwen were written after reading CodexBar.
 
 Logos are from [gilbarbara/logos](https://github.com/gilbarbara/logos) (CC0) and [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT, © 2023 LobeHub); the Antigravity one is traced from Google's icon. All logos belong to their owners; this project is not affiliated with any of them.
 
